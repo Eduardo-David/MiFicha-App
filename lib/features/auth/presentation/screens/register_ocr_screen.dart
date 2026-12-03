@@ -1,358 +1,661 @@
-import 'dart:ui';
 import 'package:flutter/material.dart';
-import '../../../../core/theme/app_theme.dart';
+import 'package:flutter/services.dart';
+import 'sign_in_screen.dart';
 import '../../../tickets/presentation/screens/ticket_list_screen.dart';
+import '../../../../services/auth_service.dart'; // Ajusta la ruta relativa según dónde guardes auth_service.dart
+
+Route<T> slideFromRightRoute<T>(Widget page) {
+  return PageRouteBuilder<T>(
+    transitionDuration: const Duration(milliseconds: 420),
+    reverseTransitionDuration: const Duration(milliseconds: 380),
+    pageBuilder: (context, animation, secondaryAnimation) => page,
+    transitionsBuilder: (context, animation, secondaryAnimation, child) {
+      final isReversing = animation.status == AnimationStatus.reverse;
+
+      final curved = CurvedAnimation(
+        parent: animation,
+        curve: Curves.easeOutQuart,
+        reverseCurve: Curves.easeInQuart,
+      );
+
+      final offsetTween = Tween<Offset>(
+        begin: Offset(isReversing ? -1.0 : 1.0, 0.0),
+        end: Offset.zero,
+      );
+
+      final fadeTween = Tween<double>(
+        begin: isReversing ? 0.85 : 0.35,
+        end: 1.0,
+      );
+
+      return SlideTransition(
+        position: offsetTween.animate(curved),
+        child: FadeTransition(
+          opacity: fadeTween.animate(curved),
+          child: child,
+        ),
+      );
+    },
+  );
+}
 
 class RegisterOcrScreen extends StatefulWidget {
-  const RegisterOcrScreen({super.key});
+  final VoidCallback? onBackToWelcome;
+  final VoidCallback? onGoToLogin;
+  final VoidCallback? onSuccessRegister;
+  final Future<void> Function({
+    required String names,
+    required String lastNames,
+    required String ci,
+    required String birthDate,
+    required String phone,
+    required String email,
+    required String password,
+    String? androidId,
+  })? onSubmitRegister;
+
+  const RegisterOcrScreen({
+    super.key,
+    this.onBackToWelcome,
+    this.onGoToLogin,
+    this.onSuccessRegister,
+    this.onSubmitRegister,
+  });
 
   @override
   State<RegisterOcrScreen> createState() => _RegisterOcrScreenState();
 }
 
-class _RegisterOcrScreenState extends State<RegisterOcrScreen>
-    with SingleTickerProviderStateMixin {
+class _RegisterOcrScreenState extends State<RegisterOcrScreen> {
+  static const MethodChannel _deviceChannel = MethodChannel('mificha/device_info');
+
   final _formKey = GlobalKey<FormState>();
-  
-  // Controladores de texto para CU-01
+
+  final _namesController = TextEditingController();
+  final _lastNamesController = TextEditingController();
   final _ciController = TextEditingController();
-  final _firstNameController = TextEditingController();
-  final _lastNameController = TextEditingController();
+  final _birthDateController = TextEditingController();
   final _phoneController = TextEditingController();
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
 
+  DateTime? _selectedBirthDate;
   bool _obscurePassword = true;
+  bool _isLoading = false;
+  bool _loadingAndroidId = true;
+  String? _androidId;
 
-  late AnimationController _animationController;
-  late Animation<Alignment> _topAlignmentAnimation;
-  late Animation<Alignment> _bottomAlignmentAnimation;
+  static const Color _navyPrimary = Color(0xFF1E3246);
+  static const Color _emeraldMuted = Color(0xFF437C68);
+  static const Color _slateText = Color(0xFF64748B);
+  static const Color _bgLight = Color(0xFFF7F9F8);
+  static const Color _fieldFill = Color(0xFFFFFFFF);
 
   @override
   void initState() {
     super.initState();
-    _animationController = AnimationController(
-      vsync: this,
-      duration: const Duration(seconds: 8),
-    )..repeat(reverse: true);
-
-    _topAlignmentAnimation = TweenSequence<Alignment>([
-      TweenSequenceItem(
-        tween: Tween(begin: Alignment.topLeft, end: Alignment.topRight),
-        weight: 1,
-      ),
-      TweenSequenceItem(
-        tween: Tween(begin: Alignment.topRight, end: Alignment.bottomRight),
-        weight: 1,
-      ),
-      TweenSequenceItem(
-        tween: Tween(begin: Alignment.bottomRight, end: Alignment.bottomLeft),
-        weight: 1,
-      ),
-      TweenSequenceItem(
-        tween: Tween(begin: Alignment.bottomLeft, end: Alignment.topLeft),
-        weight: 1,
-      ),
-    ]).animate(_animationController);
-
-    _bottomAlignmentAnimation = TweenSequence<Alignment>([
-      TweenSequenceItem(
-        tween: Tween(begin: Alignment.bottomRight, end: Alignment.bottomLeft),
-        weight: 1,
-      ),
-      TweenSequenceItem(
-        tween: Tween(begin: Alignment.bottomLeft, end: Alignment.topLeft),
-        weight: 1,
-      ),
-      TweenSequenceItem(
-        tween: Tween(begin: Alignment.topLeft, end: Alignment.topRight),
-        weight: 1,
-      ),
-      TweenSequenceItem(
-        tween: Tween(begin: Alignment.topRight, end: Alignment.bottomRight),
-        weight: 1,
-      ),
-    ]).animate(_animationController);
+    _loadAndroidId();
   }
 
   @override
   void dispose() {
-    _animationController.dispose();
+    _namesController.dispose();
+    _lastNamesController.dispose();
     _ciController.dispose();
-    _firstNameController.dispose();
-    _lastNameController.dispose();
+    _birthDateController.dispose();
     _phoneController.dispose();
     _emailController.dispose();
     _passwordController.dispose();
     super.dispose();
   }
 
+  Future<void> _loadAndroidId() async {
+    try {
+      final String? id = await _deviceChannel.invokeMethod<String>('getAndroidId');
+      if (!mounted) return;
+      setState(() {
+        _androidId = (id != null && id.trim().isNotEmpty) ? id.trim() : null;
+        _loadingAndroidId = false;
+      });
+    } on PlatformException {
+      if (!mounted) return;
+      setState(() {
+        _androidId = null;
+        _loadingAndroidId = false;
+      });
+    }
+  }
+
+  Future<void> _pickBirthDate() async {
+    final now = DateTime.now();
+    final initialDate = _selectedBirthDate ?? DateTime(now.year - 20, 1, 1);
+
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initialDate,
+      firstDate: DateTime(1920),
+      lastDate: now,
+      builder: (context, child) {
+        return Theme(
+          data: Theme.of(context).copyWith(
+            colorScheme: const ColorScheme.light(
+              primary: _navyPrimary,
+              onPrimary: Colors.white,
+              secondary: _emeraldMuted,
+              onSurface: _navyPrimary,
+            ),
+          ),
+          child: child!,
+        );
+      },
+    );
+
+    if (picked != null && mounted) {
+      final day = picked.day.toString().padLeft(2, '0');
+      final month = picked.month.toString().padLeft(2, '0');
+      final year = picked.year.toString();
+
+      setState(() {
+        _selectedBirthDate = picked;
+        _birthDateController.text = '$day/$month/$year';
+      });
+    }
+  }
+
+  void _showErrorSnackBar(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        behavior: SnackBarBehavior.floating,
+        backgroundColor: const Color(0xFFDC2626),
+      ),
+    );
+  }
+
+  void _goToTicketList() {
+    if (!mounted) return;
+    if (widget.onSuccessRegister != null) {
+      widget.onSuccessRegister!();
+      return;
+    }
+    Navigator.of(context).pushAndRemoveUntil(
+      slideFromRightRoute(const TicketListScreen()),
+      (route) => false,
+    );
+  }
+
+  Future<void> _handleRegister() async {
+    if (!_formKey.currentState!.validate()) return;
+
+    final resolvedAndroidId = (_androidId != null && _androidId!.isNotEmpty)
+        ? _androidId!
+        : 'unknown-device';
+
+    setState(() => _isLoading = true);
+
+    try {
+      if (widget.onSubmitRegister != null) {
+        await widget.onSubmitRegister!(
+          names: _namesController.text.trim(),
+          lastNames: _lastNamesController.text.trim(),
+          ci: _ciController.text.trim(),
+          birthDate: _birthDateController.text.trim(),
+          phone: _phoneController.text.trim(),
+          email: _emailController.text.trim(),
+          password: _passwordController.text,
+          androidId: resolvedAndroidId,
+        );
+        _goToTicketList();
+        return;
+      }
+
+      final result = await AuthService.register(
+        firstName: _namesController.text.trim(),
+        lastName: _lastNamesController.text.trim(),
+        identityCard: _ciController.text.trim(),
+        birthDate: _birthDateController.text.trim(),
+        phone: _phoneController.text.trim(),
+        email: _emailController.text.trim(),
+        password: _passwordController.text,
+        androidId: resolvedAndroidId,
+      );
+
+      if (!mounted) return;
+
+      if (!result.success) {
+        _showErrorSnackBar(result.message);
+        return;
+      }
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(result.message),
+          behavior: SnackBarBehavior.floating,
+          backgroundColor: _emeraldMuted,
+        ),
+      );
+
+      _goToTicketList();
+    } finally {
+      if (mounted) {
+        setState(() => _isLoading = false);
+      }
+    }
+  }
+
+  void _navigateToSignIn() {
+    if (widget.onGoToLogin != null) {
+      widget.onGoToLogin!();
+      return;
+    }
+    Navigator.of(context).pushReplacement(
+      slideFromRightRoute(const SignInScreen()),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final bool hasAndroidId = _androidId != null && _androidId!.isNotEmpty;
+
     return Scaffold(
-      body: AnimatedBuilder(
-        animation: _animationController,
-        builder: (context, child) {
-          return Container(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                colors: const [
-                  Color(0xFF0F172A),
-                  Color(0xFF0F2942),
-                  Color(0xFF0066B2),
-                  Color(0xFF0284C7),
-                ],
-                begin: _topAlignmentAnimation.value,
-                end: _bottomAlignmentAnimation.value,
-              ),
-            ),
-            child: child,
-          );
-        },
-        child: SafeArea(
-          child: Center(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.all(24.0),
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 440),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(24),
-                  child: BackdropFilter(
-                    filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-                    child: Container(
-                      padding: const EdgeInsets.all(28.0),
+      backgroundColor: _bgLight,
+      body: SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.symmetric(horizontal: 24.0, vertical: 16.0),
+          child: Form(
+            key: _formKey,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // Fila superior: botón volver
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.start,
+                  children: [
+                    Container(
                       decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: 0.18),
-                        borderRadius: BorderRadius.circular(24),
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(12),
                         border: Border.all(
-                          color: Colors.white.withValues(alpha: 0.3),
-                          width: 1.5,
+                          color: _navyPrimary.withValues(alpha: 0.10),
                         ),
                         boxShadow: [
                           BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.2),
-                            blurRadius: 30,
-                            offset: const Offset(0, 10),
+                            color: _navyPrimary.withValues(alpha: 0.04),
+                            blurRadius: 8,
+                            offset: const Offset(0, 2),
                           ),
                         ],
                       ),
-                      child: Form(
-                        key: _formKey,
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            // Encabezado
-                            Row(
-                              children: [
-                                IconButton(
-                                  style: IconButton.styleFrom(
-                                    backgroundColor: Colors.white.withValues(alpha: 0.2),
-                                  ),
-                                  icon: const Icon(Icons.arrow_back, color: Colors.white),
-                                  onPressed: () => Navigator.pop(context),
-                                ),
-                                const SizedBox(width: 12),
-                                const Expanded(
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        'Crear Cuenta',
-                                        style: TextStyle(
-                                          color: Colors.white,
-                                          fontSize: 20,
-                                          fontWeight: FontWeight.bold,
-                                        ),
-                                      ),
-                                      Text(
-                                        'Ingresa tus datos personales',
-                                        style: TextStyle(
-                                          color: Colors.white70,
-                                          fontSize: 12,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ],
-                            ),
-
-                            const SizedBox(height: 24),
-
-                            // Campo CI
-                            _buildLabel('Cédula de Identidad (CI)'),
-                            const SizedBox(height: 6),
-                            TextFormField(
-                              controller: _ciController,
-                              keyboardType: TextInputType.number,
-                              style: const TextStyle(color: Colors.white),
-                              decoration: _buildInputDecoration(
-                                hint: 'Ej. 12345678',
-                                icon: Icons.badge_outlined,
-                              ),
-                            ),
-
-                            const SizedBox(height: 16),
-
-                            // Campo Nombre
-                            _buildLabel('Nombres'),
-                            const SizedBox(height: 6),
-                            TextFormField(
-                              controller: _firstNameController,
-                              textCapitalization: TextCapitalization.words,
-                              style: const TextStyle(color: Colors.white),
-                              decoration: _buildInputDecoration(
-                                hint: 'Ej. Juan Carlos',
-                                icon: Icons.person_outline,
-                              ),
-                            ),
-
-                            const SizedBox(height: 16),
-
-                            // Campo Apellidos
-                            _buildLabel('Apellidos'),
-                            const SizedBox(height: 6),
-                            TextFormField(
-                              controller: _lastNameController,
-                              textCapitalization: TextCapitalization.words,
-                              style: const TextStyle(color: Colors.white),
-                              decoration: _buildInputDecoration(
-                                hint: 'Ej. Pérez Gómez',
-                                icon: Icons.family_restroom_outlined,
-                              ),
-                            ),
-
-                            const SizedBox(height: 16),
-
-                            // Campo Teléfono
-                            _buildLabel('Teléfono / Celular'),
-                            const SizedBox(height: 6),
-                            TextFormField(
-                              controller: _phoneController,
-                              keyboardType: TextInputType.phone,
-                              style: const TextStyle(color: Colors.white),
-                              decoration: _buildInputDecoration(
-                                hint: 'Ej. 71234567',
-                                icon: Icons.phone_android_outlined,
-                              ),
-                            ),
-
-                            const SizedBox(height: 16),
-
-                            // Campo Email
-                            _buildLabel('Correo Electrónico'),
-                            const SizedBox(height: 6),
-                            TextFormField(
-                              controller: _emailController,
-                              keyboardType: TextInputType.emailAddress,
-                              style: const TextStyle(color: Colors.white),
-                              decoration: _buildInputDecoration(
-                                hint: 'Ej. usuario@correo.com',
-                                icon: Icons.email_outlined,
-                              ),
-                            ),
-
-                            const SizedBox(height: 16),
-
-                            // Campo Contraseña
-                            _buildLabel('Contraseña'),
-                            const SizedBox(height: 6),
-                            TextFormField(
-                              controller: _passwordController,
-                              obscureText: _obscurePassword,
-                              style: const TextStyle(color: Colors.white),
-                              decoration: _buildInputDecoration(
-                                hint: '••••••••',
-                                icon: Icons.lock_outline,
-                                suffixIcon: IconButton(
-                                  icon: Icon(
-                                    _obscurePassword
-                                        ? Icons.visibility_off_outlined
-                                        : Icons.visibility_outlined,
-                                    color: Colors.white70,
-                                    size: 20,
-                                  ),
-                                  onPressed: () {
-                                    setState(() {
-                                      _obscurePassword = !_obscurePassword;
-                                    });
-                                  },
-                                ),
-                              ),
-                            ),
-
-                            const SizedBox(height: 28),
-
-                            // Botón de Finalizar Registro
-                            Container(
-                              height: 54,
-                              decoration: BoxDecoration(
-                                borderRadius: BorderRadius.circular(12),
-                                gradient: LinearGradient(
-                                  colors: [
-                                    Colors.white,
-                                    Colors.white.withValues(alpha: 0.85),
-                                  ],
-                                  begin: Alignment.topLeft,
-                                  end: Alignment.bottomRight,
-                                ),
-                                boxShadow: [
-                                  BoxShadow(
-                                    color: Colors.black.withValues(alpha: 0.2),
-                                    blurRadius: 16,
-                                    offset: const Offset(0, 6),
-                                  ),
-                                ],
-                              ),
-                              child: Material(
-                                color: Colors.transparent,
-                                child: InkWell(
-                                  borderRadius: BorderRadius.circular(12),
-                                  onTap: () {
-                                    if (_formKey.currentState?.validate() ?? true) {
-                                      Navigator.pushAndRemoveUntil(
-                                        context,
-                                        MaterialPageRoute(
-                                          builder: (context) => const TicketListScreen(),
-                                        ),
-                                        (route) => false,
-                                      );
-                                    }
-                                  },
-                                  child: const Padding(
-                                    padding: EdgeInsets.symmetric(horizontal: 20),
-                                    child: Row(
-                                      mainAxisAlignment: MainAxisAlignment.center,
-                                      children: [
-                                        Text(
-                                          'Registrar Cuenta',
-                                          style: TextStyle(
-                                            color: AppTheme.primary,
-                                            fontSize: 15,
-                                            fontWeight: FontWeight.bold,
-                                            letterSpacing: 0.4,
-                                          ),
-                                        ),
-                                        SizedBox(width: 10),
-                                        Icon(
-                                          Icons.check_circle_outline,
-                                          color: AppTheme.primary,
-                                          size: 20,
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ],
+                      child: IconButton(
+                        onPressed: widget.onBackToWelcome ??
+                            () => Navigator.of(context).pop(),
+                        icon: const Icon(
+                          Icons.arrow_back_ios_new_rounded,
+                          color: _navyPrimary,
+                          size: 18,
                         ),
                       ),
                     ),
+                  ],
+                ),
+
+                const SizedBox(height: 24),
+
+                // Encabezado
+                const Text(
+                  'Crea tu cuenta\nen MiFicha',
+                  style: TextStyle(
+                    fontSize: 30,
+                    fontWeight: FontWeight.w700,
+                    color: _navyPrimary,
+                    height: 1.18,
+                    letterSpacing: -0.4,
                   ),
                 ),
-              ),
+
+                const SizedBox(height: 8),
+
+                const Text(
+                  'Completa tus datos personales para registrar tu acceso clínico.',
+                  style: TextStyle(
+                    fontSize: 14,
+                    color: _slateText,
+                    height: 1.4,
+                  ),
+                ),
+
+                const SizedBox(height: 24),
+
+                // Nombres
+                TextFormField(
+                  controller: _namesController,
+                  keyboardType: TextInputType.name,
+                  textCapitalization: TextCapitalization.words,
+                  textInputAction: TextInputAction.next,
+                  style: const TextStyle(
+                    color: _navyPrimary,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w500,
+                  ),
+                  decoration: _styledInputDecoration(
+                    hint: 'Nombres',
+                    prefixIcon: Icons.person_outline_rounded,
+                  ),
+                  validator: (value) {
+                    if (value == null || value.trim().isEmpty) {
+                      return 'Por favor ingresa tus nombres';
+                    }
+                    return null;
+                  },
+                ),
+
+                const SizedBox(height: 14),
+
+                // Apellidos
+                TextFormField(
+                  controller: _lastNamesController,
+                  keyboardType: TextInputType.name,
+                  textCapitalization: TextCapitalization.words,
+                  textInputAction: TextInputAction.next,
+                  style: const TextStyle(
+                    color: _navyPrimary,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w500,
+                  ),
+                  decoration: _styledInputDecoration(
+                    hint: 'Apellidos',
+                    prefixIcon: Icons.badge_outlined,
+                  ),
+                  validator: (value) {
+                    if (value == null || value.trim().isEmpty) {
+                      return 'Por favor ingresa tus apellidos';
+                    }
+                    return null;
+                  },
+                ),
+
+                const SizedBox(height: 14),
+
+                // CI
+                TextFormField(
+                  controller: _ciController,
+                  keyboardType: TextInputType.text,
+                  textInputAction: TextInputAction.next,
+                  style: const TextStyle(
+                    color: _navyPrimary,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w500,
+                  ),
+                  decoration: _styledInputDecoration(
+                    hint: 'Cédula de identidad (CI)',
+                    prefixIcon: Icons.credit_card_outlined,
+                  ),
+                  validator: (value) {
+                    if (value == null || value.trim().isEmpty) {
+                      return 'Por favor ingresa tu CI';
+                    }
+                    return null;
+                  },
+                ),
+
+                const SizedBox(height: 14),
+
+                // Fecha de nacimiento
+                TextFormField(
+                  controller: _birthDateController,
+                  readOnly: true,
+                  onTap: _pickBirthDate,
+                  style: const TextStyle(
+                    color: _navyPrimary,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w500,
+                  ),
+                  decoration: _styledInputDecoration(
+                    hint: 'Fecha de nacimiento (DD/MM/AAAA)',
+                    prefixIcon: Icons.cake_outlined,
+                    suffixIcon: Icon(
+                      Icons.calendar_today_rounded,
+                      color: _navyPrimary.withValues(alpha: 0.65),
+                      size: 19,
+                    ),
+                  ),
+                  validator: (value) {
+                    if (value == null || value.trim().isEmpty) {
+                      return 'Selecciona tu fecha de nacimiento';
+                    }
+                    return null;
+                  },
+                ),
+
+                const SizedBox(height: 14),
+
+                // Teléfono
+                TextFormField(
+                  controller: _phoneController,
+                  keyboardType: TextInputType.phone,
+                  textInputAction: TextInputAction.next,
+                  style: const TextStyle(
+                    color: _navyPrimary,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w500,
+                  ),
+                  decoration: _styledInputDecoration(
+                    hint: 'Teléfono celular',
+                    prefixIcon: Icons.phone_outlined,
+                  ),
+                  validator: (value) {
+                    if (value == null || value.trim().isEmpty) {
+                      return 'Por favor ingresa tu teléfono';
+                    }
+                    return null;
+                  },
+                ),
+
+                const SizedBox(height: 14),
+
+                // Correo electrónico
+                TextFormField(
+                  controller: _emailController,
+                  keyboardType: TextInputType.emailAddress,
+                  textInputAction: TextInputAction.next,
+                  style: const TextStyle(
+                    color: _navyPrimary,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w500,
+                  ),
+                  decoration: _styledInputDecoration(
+                    hint: 'Correo electrónico',
+                    prefixIcon: Icons.mail_outline_rounded,
+                  ),
+                  validator: (value) {
+                    final text = value?.trim() ?? '';
+                    if (text.isEmpty) {
+                      return 'Por favor ingresa tu correo electrónico';
+                    }
+                    if (!text.contains('@') || !text.contains('.')) {
+                      return 'Ingresa un correo válido';
+                    }
+                    return null;
+                  },
+                ),
+
+                const SizedBox(height: 14),
+
+                // Contraseña
+                TextFormField(
+                  controller: _passwordController,
+                  obscureText: _obscurePassword,
+                  textInputAction: TextInputAction.done,
+                  onFieldSubmitted: (_) => _handleRegister(),
+                  style: const TextStyle(
+                    color: _navyPrimary,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w500,
+                  ),
+                  decoration: _styledInputDecoration(
+                    hint: 'Crea una contraseña (mín. 8 caracteres)',
+                    prefixIcon: Icons.lock_outline_rounded,
+                    suffixIcon: IconButton(
+                      onPressed: () {
+                        setState(() => _obscurePassword = !_obscurePassword);
+                      },
+                      icon: Icon(
+                        _obscurePassword
+                            ? Icons.visibility_off_outlined
+                            : Icons.visibility_outlined,
+                        color: _slateText,
+                        size: 20,
+                      ),
+                    ),
+                  ),
+                  validator: (value) {
+                    if (value == null || value.isEmpty) {
+                      return 'Por favor ingresa una contraseña';
+                    }
+                    if (value.length < 8) {
+                      return 'Usa al menos 8 caracteres';
+                    }
+                    return null;
+                  },
+                ),
+
+                const SizedBox(height: 14),
+
+                // Casilla oculta de Android ID + nota explicativa
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 15,
+                      ),
+                      decoration: BoxDecoration(
+                        color: _fieldFill,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: _navyPrimary.withValues(alpha: 0.10),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.phonelink_lock_rounded,
+                            color: _navyPrimary.withValues(alpha: 0.65),
+                            size: 20,
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Text(
+                              hasAndroidId ? '••••••••••••' : '••••••',
+                              style: const TextStyle(
+                                color: _navyPrimary,
+                                fontSize: 15,
+                                fontWeight: FontWeight.w600,
+                                letterSpacing: 2.0,
+                              ),
+                            ),
+                          ),
+                          Text(
+                            _loadingAndroidId
+                                ? 'Detectando...'
+                                : (hasAndroidId ? 'Listo' : 'No disponible'),
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: hasAndroidId ? _emeraldMuted : _slateText,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    const Text(
+                      'ID del dispositivo (Android ID): se obtiene automáticamente al abrir esta pantalla y sirve para vincular tu cuenta a este teléfono y reforzar el control de acceso.',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: _slateText,
+                        height: 1.35,
+                      ),
+                    ),
+                  ],
+                ),
+
+                const SizedBox(height: 24),
+
+                // Botón principal Registrarse
+                Container(
+                  height: 54,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(12),
+                    boxShadow: [
+                      BoxShadow(
+                        color: _navyPrimary.withValues(alpha: 0.18),
+                        blurRadius: 12,
+                        offset: const Offset(0, 4),
+                      ),
+                    ],
+                  ),
+                  child: ElevatedButton(
+                    onPressed: _isLoading ? null : _handleRegister,
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: _navyPrimary,
+                      foregroundColor: Colors.white,
+                      disabledBackgroundColor:
+                          _navyPrimary.withValues(alpha: 0.6),
+                      elevation: 0,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    child: _isLoading
+                        ? const SizedBox(
+                            width: 22,
+                            height: 22,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2.4,
+                              color: Colors.white,
+                            ),
+                          )
+                        : const Text(
+                            'Registrarse',
+                            style: TextStyle(
+                              fontSize: 15.5,
+                              fontWeight: FontWeight.w600,
+                              letterSpacing: 0.3,
+                            ),
+                          ),
+                  ),
+                ),
+
+                const SizedBox(height: 32),
+
+                // Enlace inferior: ¿Ya tienes cuenta? Inicia sesión
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    const Text(
+                      '¿Ya tienes una cuenta? ',
+                      style: TextStyle(fontSize: 13.5, color: _slateText),
+                    ),
+                    GestureDetector(
+                      onTap: _navigateToSignIn,
+                      child: const Text(
+                        'Inicia sesión',
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w700,
+                          color: _emeraldMuted,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+
+                const SizedBox(height: 16),
+              ],
             ),
           ),
         ),
@@ -360,40 +663,42 @@ class _RegisterOcrScreenState extends State<RegisterOcrScreen>
     );
   }
 
-  Widget _buildLabel(String text) {
-    return Text(
-      text,
-      style: const TextStyle(
-        fontWeight: FontWeight.w600,
-        fontSize: 13,
-        color: Colors.white,
-      ),
-    );
-  }
-
-  InputDecoration _buildInputDecoration({
+  InputDecoration _styledInputDecoration({
     required String hint,
-    required IconData icon,
+    required IconData prefixIcon,
     Widget? suffixIcon,
   }) {
     return InputDecoration(
-      filled: true,
-      fillColor: Colors.white.withValues(alpha: 0.15),
       hintText: hint,
-      hintStyle: TextStyle(color: Colors.white.withValues(alpha: 0.6)),
+      hintStyle: TextStyle(
+        color: _slateText.withValues(alpha: 0.72),
+        fontSize: 14.5,
+        fontWeight: FontWeight.w400,
+      ),
+      filled: true,
+      fillColor: _fieldFill,
       prefixIcon: Icon(
-        icon,
+        prefixIcon,
+        color: _navyPrimary.withValues(alpha: 0.65),
         size: 20,
-        color: Colors.white,
       ),
       suffixIcon: suffixIcon,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
       enabledBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(12),
-        borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.3)),
+        borderSide: BorderSide(color: _navyPrimary.withValues(alpha: 0.10)),
       ),
       focusedBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(12),
-        borderSide: const BorderSide(color: Colors.white, width: 1.5),
+        borderSide: const BorderSide(color: _emeraldMuted, width: 1.5),
+      ),
+      errorBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: const BorderSide(color: Colors.redAccent, width: 1.2),
+      ),
+      focusedErrorBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: const BorderSide(color: Colors.redAccent, width: 1.5),
       ),
     );
   }
