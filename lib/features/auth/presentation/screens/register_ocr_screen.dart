@@ -67,7 +67,14 @@ class RegisterOcrScreen extends StatefulWidget {
 }
 
 class _RegisterOcrScreenState extends State<RegisterOcrScreen> {
-  static const MethodChannel _deviceChannel = MethodChannel('mificha/device_info');
+  static const MethodChannel _deviceChannel =
+      MethodChannel('mificha/device_info');
+
+  static final RegExp _lettersOnlyRegex =
+      RegExp(r'^[a-zA-ZáéíóúÁÉÍÓÚüÜñÑ\s]+$');
+  static final RegExp _digitsOnlyRegex = RegExp(r'^\d+$');
+  static final RegExp _emailRegex =
+      RegExp(r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$');
 
   final _formKey = GlobalKey<FormState>();
 
@@ -111,7 +118,8 @@ class _RegisterOcrScreenState extends State<RegisterOcrScreen> {
 
   Future<void> _loadAndroidId() async {
     try {
-      final String? id = await _deviceChannel.invokeMethod<String>('getAndroidId');
+      final String? id =
+          await _deviceChannel.invokeMethod<String>('getAndroidId');
       if (!mounted) return;
       setState(() {
         _androidId = (id != null && id.trim().isNotEmpty) ? id.trim() : null;
@@ -160,6 +168,47 @@ class _RegisterOcrScreenState extends State<RegisterOcrScreen> {
         _birthDateController.text = '$day/$month/$year';
       });
     }
+  }
+
+  String? _validateLettersOnly(String? value, String emptyMsg, String fieldName) {
+    final trimmed = value?.trim() ?? '';
+    if (trimmed.isEmpty) {
+      return emptyMsg;
+    }
+    if (!_lettersOnlyRegex.hasMatch(trimmed)) {
+      return '$fieldName solo puede contener letras y espacios';
+    }
+    return null;
+  }
+
+  String? _validateDigitsOnly(
+    String? value, {
+    required String emptyMsg,
+    required String invalidMsg,
+    int minLength = 5,
+    int maxLength = 15,
+  }) {
+    final trimmed = value?.trim() ?? '';
+    if (trimmed.isEmpty) {
+      return emptyMsg;
+    }
+    if (!_digitsOnlyRegex.hasMatch(trimmed) ||
+        trimmed.length < minLength ||
+        trimmed.length > maxLength) {
+      return invalidMsg;
+    }
+    return null;
+  }
+
+  String? _validateEmail(String? value) {
+    final trimmed = value?.trim() ?? '';
+    if (trimmed.isEmpty) {
+      return 'Por favor ingresa tu correo electrónico';
+    }
+    if (!_emailRegex.hasMatch(trimmed)) {
+      return 'Ingresa un correo electrónico válido (ej. usuario@correo.com)';
+    }
+    return null;
   }
 
   void _showErrorSnackBar(String message) {
@@ -327,12 +376,17 @@ class _RegisterOcrScreenState extends State<RegisterOcrScreen> {
 
                 const SizedBox(height: 24),
 
-                // Nombres
+                // Nombres (solo letras y espacios)
                 TextFormField(
                   controller: _namesController,
                   keyboardType: TextInputType.name,
                   textCapitalization: TextCapitalization.words,
                   textInputAction: TextInputAction.next,
+                  inputFormatters: [
+                    FilteringTextInputFormatter.allow(
+                      RegExp(r'[a-zA-ZáéíóúÁÉÍÓÚüÜñÑ\s]'),
+                    ),
+                  ],
                   style: const TextStyle(
                     color: _navyPrimary,
                     fontSize: 15,
@@ -342,22 +396,26 @@ class _RegisterOcrScreenState extends State<RegisterOcrScreen> {
                     hint: 'Nombres',
                     prefixIcon: Icons.person_outline_rounded,
                   ),
-                  validator: (value) {
-                    if (value == null || value.trim().isEmpty) {
-                      return 'Por favor ingresa tus nombres';
-                    }
-                    return null;
-                  },
+                  validator: (value) => _validateLettersOnly(
+                    value,
+                    'Por favor ingresa tus nombres',
+                    'Los nombres',
+                  ),
                 ),
 
                 const SizedBox(height: 14),
 
-                // Apellidos
+                // Apellidos (solo letras y espacios)
                 TextFormField(
                   controller: _lastNamesController,
                   keyboardType: TextInputType.name,
                   textCapitalization: TextCapitalization.words,
                   textInputAction: TextInputAction.next,
+                  inputFormatters: [
+                    FilteringTextInputFormatter.allow(
+                      RegExp(r'[a-zA-ZáéíóúÁÉÍÓÚüÜñÑ\s]'),
+                    ),
+                  ],
                   style: const TextStyle(
                     color: _navyPrimary,
                     fontSize: 15,
@@ -367,21 +425,24 @@ class _RegisterOcrScreenState extends State<RegisterOcrScreen> {
                     hint: 'Apellidos',
                     prefixIcon: Icons.badge_outlined,
                   ),
-                  validator: (value) {
-                    if (value == null || value.trim().isEmpty) {
-                      return 'Por favor ingresa tus apellidos';
-                    }
-                    return null;
-                  },
+                  validator: (value) => _validateLettersOnly(
+                    value,
+                    'Por favor ingresa tus apellidos',
+                    'Los apellidos',
+                  ),
                 ),
 
                 const SizedBox(height: 14),
 
-                // CI
+                // CI (únicamente números)
                 TextFormField(
                   controller: _ciController,
-                  keyboardType: TextInputType.text,
+                  keyboardType: TextInputType.number,
                   textInputAction: TextInputAction.next,
+                  inputFormatters: [
+                    FilteringTextInputFormatter.digitsOnly,
+                    LengthLimitingTextInputFormatter(12),
+                  ],
                   style: const TextStyle(
                     color: _navyPrimary,
                     fontSize: 15,
@@ -391,12 +452,13 @@ class _RegisterOcrScreenState extends State<RegisterOcrScreen> {
                     hint: 'Cédula de identidad (CI)',
                     prefixIcon: Icons.credit_card_outlined,
                   ),
-                  validator: (value) {
-                    if (value == null || value.trim().isEmpty) {
-                      return 'Por favor ingresa tu CI';
-                    }
-                    return null;
-                  },
+                  validator: (value) => _validateDigitsOnly(
+                    value,
+                    emptyMsg: 'Por favor ingresa tu CI',
+                    invalidMsg: 'El CI solo debe contener números (5 a 12 dígitos)',
+                    minLength: 5,
+                    maxLength: 12,
+                  ),
                 ),
 
                 const SizedBox(height: 14),
@@ -430,11 +492,15 @@ class _RegisterOcrScreenState extends State<RegisterOcrScreen> {
 
                 const SizedBox(height: 14),
 
-                // Teléfono
+                // Teléfono (únicamente números)
                 TextFormField(
                   controller: _phoneController,
                   keyboardType: TextInputType.phone,
                   textInputAction: TextInputAction.next,
+                  inputFormatters: [
+                    FilteringTextInputFormatter.digitsOnly,
+                    LengthLimitingTextInputFormatter(15),
+                  ],
                   style: const TextStyle(
                     color: _navyPrimary,
                     fontSize: 15,
@@ -444,12 +510,14 @@ class _RegisterOcrScreenState extends State<RegisterOcrScreen> {
                     hint: 'Teléfono celular',
                     prefixIcon: Icons.phone_outlined,
                   ),
-                  validator: (value) {
-                    if (value == null || value.trim().isEmpty) {
-                      return 'Por favor ingresa tu teléfono';
-                    }
-                    return null;
-                  },
+                  validator: (value) => _validateDigitsOnly(
+                    value,
+                    emptyMsg: 'Por favor ingresa tu teléfono',
+                    invalidMsg:
+                        'El teléfono solo debe contener números (7 a 15 dígitos)',
+                    minLength: 7,
+                    maxLength: 15,
+                  ),
                 ),
 
                 const SizedBox(height: 14),
@@ -459,6 +527,9 @@ class _RegisterOcrScreenState extends State<RegisterOcrScreen> {
                   controller: _emailController,
                   keyboardType: TextInputType.emailAddress,
                   textInputAction: TextInputAction.next,
+                  inputFormatters: [
+                    FilteringTextInputFormatter.deny(RegExp(r'\s')),
+                  ],
                   style: const TextStyle(
                     color: _navyPrimary,
                     fontSize: 15,
@@ -468,16 +539,7 @@ class _RegisterOcrScreenState extends State<RegisterOcrScreen> {
                     hint: 'Correo electrónico',
                     prefixIcon: Icons.mail_outline_rounded,
                   ),
-                  validator: (value) {
-                    final text = value?.trim() ?? '';
-                    if (text.isEmpty) {
-                      return 'Por favor ingresa tu correo electrónico';
-                    }
-                    if (!text.contains('@') || !text.contains('.')) {
-                      return 'Ingresa un correo válido';
-                    }
-                    return null;
-                  },
+                  validator: _validateEmail,
                 ),
 
                 const SizedBox(height: 14),

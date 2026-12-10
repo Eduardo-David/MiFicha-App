@@ -17,6 +17,33 @@ class AuthResult {
 class AuthService {
   static String? accessToken;
 
+  static bool get isAuthenticated =>
+      accessToken != null && accessToken!.trim().isNotEmpty;
+
+  static Map<String, String> authHeaders({bool includeContentType = true}) {
+    final headers = <String, String>{
+      'Accept': 'application/json',
+    };
+    if (includeContentType) {
+      headers['Content-Type'] = 'application/json';
+    }
+    if (isAuthenticated) {
+      headers['Authorization'] = 'Bearer ${accessToken!.trim()}';
+    }
+    return headers;
+  }
+
+  static void logout() {
+    accessToken = null;
+  }
+
+  static String? _extractToken(Map<String, dynamic>? map) {
+    if (map == null) return null;
+    final token = (map['access_token'] ?? map['token'])?.toString().trim();
+    if (token == null || token.isEmpty) return null;
+    return token;
+  }
+
   static Future<AuthResult> login({
     required String email,
     required String password,
@@ -25,10 +52,7 @@ class AuthService {
       final response = await http
           .post(
             Uri.parse(ApiConfig.loginUrl),
-            headers: {
-              'Content-Type': 'application/json',
-              'Accept': 'application/json',
-            },
+            headers: authHeaders(),
             body: jsonEncode({
               'email': email.trim(),
               'password': password,
@@ -42,7 +66,10 @@ class AuthService {
 
       if (response.statusCode >= 200 && response.statusCode < 300) {
         if (decoded is Map<String, dynamic>) {
-          accessToken = decoded['access_token']?.toString();
+          final token = _extractToken(decoded);
+          if (token != null) {
+            accessToken = token;
+          }
           return AuthResult(
             success: true,
             message: 'Inicio de sesión exitoso.',
@@ -84,10 +111,7 @@ class AuthService {
       final response = await http
           .post(
             Uri.parse(ApiConfig.registerUrl),
-            headers: {
-              'Content-Type': 'application/json',
-              'Accept': 'application/json',
-            },
+            headers: authHeaders(),
             body: jsonEncode({
               'first_name': firstName.trim(),
               'last_name': lastName.trim(),
@@ -109,8 +133,8 @@ class AuthService {
         final Map<String, dynamic>? responseMap =
             decoded is Map<String, dynamic> ? decoded : null;
 
-        final tokenFromRegister = responseMap?['access_token']?.toString();
-        if (tokenFromRegister != null && tokenFromRegister.isNotEmpty) {
+        final tokenFromRegister = _extractToken(responseMap);
+        if (tokenFromRegister != null) {
           accessToken = tokenFromRegister;
         } else {
           final loginResult = await login(

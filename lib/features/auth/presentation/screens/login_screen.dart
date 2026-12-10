@@ -1,5 +1,4 @@
 import 'dart:math' as math;
-import 'dart:ui';
 
 import 'package:flutter/material.dart';
 
@@ -45,6 +44,7 @@ class _LoginScreenState extends State<LoginScreen>
   late final Animation<Offset> _loginBtnSlide;
   late final Animation<double> _registerBtnFade;
   late final Animation<Offset> _registerBtnSlide;
+  // ignore: unused_field
   late final Animation<double> _guestBtnFade;
 
   // Paleta de colores seria y clínica
