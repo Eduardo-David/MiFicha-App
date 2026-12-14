@@ -442,54 +442,8 @@ debugPrint('DOCTOR MAP: $_specialtyByDoctorId');
           ..clear()
           ..addAll(mapped);
       });
-      if (!silent) await _refreshQueueForActiveTickets();
     } finally {
       if (!silent && mounted) setState(() => _isLoadingTokens = false);
-    }
-  }
-
-  Future<void> _refreshQueueForActiveTickets() async {
-    if (_activeTickets.isEmpty) return;
-
-    for (final ticket in _activeTickets.toList()) {
-      if (isTicketCalled(ticket['estado'])) continue;
-      final serviceId = (ticket['serviceId'] ?? '').toString().trim();
-      final targetDate = (ticket['targetDate'] ?? '').toString().trim();
-      if (serviceId.isEmpty || targetDate.isEmpty) continue;
-
-      final queue = await AppointmentService.fetchQueueStatus(
-        serviceId: serviceId,
-        targetDate: targetDate,
-      );
-      if (!mounted || queue == null || !_activeTickets.contains(ticket)) {
-        continue;
-      }
-
-      final currentServing = (queue['current_serving_number'] as int?) ??
-          int.tryParse(queue['current_serving_number']?.toString() ?? '') ??
-          0;
-      final tokensInLine = (queue['tokens_in_line'] as int?) ??
-          int.tryParse(queue['tokens_in_line']?.toString() ?? '') ??
-          0;
-      final myNumber = (ticket['ticketNumber'] as int?) ??
-          int.tryParse(ticket['ticketNumber']?.toString() ?? '') ??
-          0;
-
-      int ahead;
-      if (currentServing > 0 && myNumber > currentServing) {
-        ahead = myNumber - currentServing - 1;
-      } else if (myNumber > 1) {
-        ahead = myNumber - 1;
-      } else {
-        ahead = tokensInLine > 0 ? tokensInLine - 1 : 0;
-      }
-
-      setState(() {
-        ticket['peopleAhead'] = ahead < 0 ? 0 : ahead;
-        if (queue['estimated_wait_minutes'] != null) {
-          ticket['estimatedWaitMinutes'] = queue['estimated_wait_minutes'];
-        }
-      });
     }
   }
 

@@ -292,7 +292,7 @@ class ActiveTicketCard extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            isCalled ? 'FICHA LLAMADA' : 'EN COLA',
+                            isCalled ? 'FICHA LLAMADA' : 'POSICIÓN EN COLA: ${ahead + 1}',
                             style: const TextStyle(
                               fontSize: 12,
                               fontWeight: FontWeight.w700,
