@@ -25,6 +25,28 @@ class ActiveTicketCard extends StatelessWidget {
     return '$ahead pacientes antes que tú';
   }
 
+  String _resolveSpecialty(Map<String, dynamic> data, String doctorName) {
+    final candidates = [
+      data['specialty'],
+      data['specialtyName'],
+      data['specialty_name'],
+      data['serviceName'],
+      data['service_name'],
+      data['especialidad'],
+    ];
+
+    for (final raw in candidates) {
+      final value = (raw ?? '').toString().trim();
+      if (value.isNotEmpty &&
+          value.toLowerCase() != 'null' &&
+          value.toLowerCase() != doctorName.toLowerCase()) {
+        return value;
+      }
+    }
+
+    return 'Consulta médica';
+  }
+
   @override
   Widget build(BuildContext context) {
     final shift = (ticket['shift'] ?? '').toString();
@@ -32,6 +54,13 @@ class ActiveTicketCard extends StatelessWidget {
     final alertTurns = (ticket['alertTurnsBefore'] as int?) ?? 0;
     final alertOn = alertTurns > 0;
     final ahead = (ticket['peopleAhead'] as int?) ?? 0;
+    final isRescheduled = ticket['reagendado'] == true;
+    final targetDate = (ticket['targetDate'] ?? '').toString().trim();
+    final doctorName = (ticket['doctorName'] ?? '').toString().trim();
+    final specialtyName = _resolveSpecialty(ticket, doctorName);
+    final showDoctorSubtitle =
+        doctorName.isNotEmpty &&
+        doctorName.toLowerCase() != specialtyName.toLowerCase();
 
     return Container(
       decoration: BoxDecoration(
@@ -69,37 +98,80 @@ class ActiveTicketCard extends StatelessWidget {
                   spacing: 8,
                   runSpacing: 8,
                   children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 7,
-                      ),
-                      decoration: BoxDecoration(
-                        color: TicketPalette.whiteA(0.12),
-                        borderRadius: BorderRadius.circular(20),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            isMorning
-                                ? Icons.wb_twilight_rounded
-                                : Icons.wb_sunny_rounded,
-                            color: TicketPalette.mint,
-                            size: 15,
+                    Wrap(
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 7,
                           ),
-                          const SizedBox(width: 6),
-                          Text(
-                            'TURNO $shift',
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontWeight: FontWeight.w700,
-                              fontSize: 12,
-                              letterSpacing: 0.6,
+                          decoration: BoxDecoration(
+                            color: TicketPalette.whiteA(0.12),
+                            borderRadius: BorderRadius.circular(20),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                isMorning
+                                    ? Icons.wb_twilight_rounded
+                                    : Icons.wb_sunny_rounded,
+                                color: TicketPalette.mint,
+                                size: 15,
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                'TURNO $shift',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 12,
+                                  letterSpacing: 0.6,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (isRescheduled)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 9,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFF59E0B)
+                                  .withValues(alpha: 0.20),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: const Color(0xFFFBBF24)
+                                    .withValues(alpha: 0.65),
+                              ),
+                            ),
+                            child: const Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.event_repeat_rounded,
+                                  size: 13,
+                                  color: Color(0xFFFDE68A),
+                                ),
+                                SizedBox(width: 4),
+                                Text(
+                                  'Reagendado',
+                                  style: TextStyle(
+                                    color: Color(0xFFFDE68A),
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w800,
+                                    letterSpacing: 0.2,
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
-                        ],
-                      ),
+                      ],
                     ),
                     _AlertChip(
                       alertOn: alertOn,
@@ -110,7 +182,7 @@ class ActiveTicketCard extends StatelessWidget {
                 ),
                 const SizedBox(height: 20),
                 Text(
-                  '${ticket['specialty']}',
+                  specialtyName,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
@@ -119,7 +191,20 @@ class ActiveTicketCard extends StatelessWidget {
                     fontWeight: FontWeight.w700,
                   ),
                 ),
-                const SizedBox(height: 2),
+                if (showDoctorSubtitle) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    doctorName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: TicketPalette.whiteA(0.82),
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 4),
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.baseline,
                   textBaseline: TextBaseline.alphabetic,
@@ -148,6 +233,20 @@ class ActiveTicketCard extends StatelessWidget {
                 const SizedBox(height: 18),
                 Row(
                   children: [
+                    if (targetDate.isNotEmpty) ...[
+                      Expanded(
+                        child: _InfoBlock(
+                          label: 'FECHA',
+                          value: targetDate,
+                        ),
+                      ),
+                      Container(
+                        width: 1,
+                        height: 34,
+                        margin: const EdgeInsets.symmetric(horizontal: 12),
+                        color: TicketPalette.whiteA(0.18),
+                      ),
+                    ],
                     Expanded(
                       child: _InfoBlock(
                         label: 'HORA',
@@ -157,7 +256,7 @@ class ActiveTicketCard extends StatelessWidget {
                     Container(
                       width: 1,
                       height: 34,
-                      margin: const EdgeInsets.symmetric(horizontal: 14),
+                      margin: const EdgeInsets.symmetric(horizontal: 12),
                       color: TicketPalette.whiteA(0.18),
                     ),
                     Expanded(

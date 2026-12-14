@@ -1,6 +1,10 @@
-import 'dart:convert';
+import 'dart:io';
+//import 'dart:typed_data';
+
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+
 import '../../../../services/appointment_service.dart';
 
 abstract final class _Palette {
@@ -59,8 +63,9 @@ class _SanctionModalState extends State<SanctionModal> {
   final TextEditingController _reasonController = TextEditingController();
   bool _showForm = false;
   bool _isSubmitting = false;
+  bool _isPickingFile = false;
   String? _evidenceFileName;
-  List<int>? _evidenceBytes;
+  Uint8List? _evidenceBytes;
   String? _errorText;
   bool _submitted = false;
 
@@ -70,12 +75,72 @@ class _SanctionModalState extends State<SanctionModal> {
     super.dispose();
   }
 
-  void _pickEvidence() {
+  String _formatSize(int bytes) {
+    if (bytes < 1024) return '$bytes B';
+    final kb = bytes / 1024;
+    if (kb < 1024) return '${kb.toStringAsFixed(1)} KB';
+    final mb = kb / 1024;
+    return '${mb.toStringAsFixed(1)} MB';
+  }
+
+  Future<void> _pickEvidence() async {
+    if (_isPickingFile || _isSubmitting) return;
     HapticFeedback.selectionClick();
-    // Placeholder en memoria para pruebas; conecta file_picker / image_picker para archivo real.
     setState(() {
-      _evidenceFileName = 'certificado_medico_evidencia.jpg';
-      _evidenceBytes = utf8.encode('evidencia_prueba_micha');
+      _isPickingFile = true;
+      _errorText = null;
+    });
+
+    try {
+      final files = await FilePicker.pickFiles(
+        type: FileType.any,
+      );
+
+      if (!mounted) return;
+      if (files.isEmpty) {
+        setState(() => _isPickingFile = false);
+        return;
+      }
+
+      final picked = files.first;
+      Uint8List? bytes;
+      try {
+        bytes = await picked.readAsBytes();
+      } catch (_) {
+        if (picked.path != null) {
+          bytes = await File(picked.path!).readAsBytes();
+        }
+      }
+
+      if (!mounted) return;
+      if (bytes == null || bytes.isEmpty) {
+        setState(() {
+          _isPickingFile = false;
+          _errorText = 'No se pudo leer el archivo seleccionado.';
+        });
+        return;
+      }
+
+      setState(() {
+        _evidenceFileName = picked.name;
+        _evidenceBytes = bytes;
+        _isPickingFile = false;
+        _errorText = null;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _isPickingFile = false;
+        _errorText = 'Ocurrió un error al seleccionar el archivo.';
+      });
+    }
+  }
+
+  void _clearEvidence() {
+    if (_isSubmitting) return;
+    setState(() {
+      _evidenceFileName = null;
+      _evidenceBytes = null;
       _errorText = null;
     });
   }
@@ -84,17 +149,23 @@ class _SanctionModalState extends State<SanctionModal> {
     if (_isSubmitting) return;
     final reason = _reasonController.text.trim();
     if (reason.isEmpty) {
-      setState(() => _errorText = 'Ingresa el motivo o explicación de la ausencia.');
+      setState(
+        () => _errorText = 'Ingresa el motivo o explicación de la ausencia.',
+      );
       return;
     }
     if (_evidenceBytes == null || _evidenceBytes!.isEmpty) {
-      setState(() => _errorText = 'Adjunta una imagen de evidencia antes de enviar.');
+      setState(
+        () => _errorText = 'Adjunta un archivo de evidencia antes de enviar.',
+      );
       return;
     }
 
     final sanctionId = widget.sanctionId?.trim() ?? '';
     if (sanctionId.isEmpty) {
-      setState(() => _errorText = 'No se encontró el ID de la sanción activa.');
+      setState(
+        () => _errorText = 'No se encontró el ID de la sanción activa.',
+      );
       return;
     }
 
@@ -108,7 +179,7 @@ class _SanctionModalState extends State<SanctionModal> {
       sanctionId: sanctionId,
       motivo: reason,
       fileBytes: _evidenceBytes,
-      fileName: _evidenceFileName ?? 'evidencia.jpg',
+      fileName: _evidenceFileName ?? 'evidencia',
     );
 
     if (!mounted) return;
@@ -179,7 +250,10 @@ class _SanctionModalState extends State<SanctionModal> {
                     ),
                     IconButton(
                       onPressed: () => Navigator.of(context).pop(),
-                      icon: const Icon(Icons.close_rounded, color: _Palette.navy),
+                      icon: const Icon(
+                        Icons.close_rounded,
+                        color: _Palette.navy,
+                      ),
                     ),
                   ],
                 ),
@@ -270,6 +344,104 @@ class _SanctionModalState extends State<SanctionModal> {
     );
   }
 
+  Widget _buildEvidenceUploader() {
+    final hasFile = _evidenceFileName != null && _evidenceBytes != null;
+    final disabled = _isSubmitting || _isPickingFile;
+
+    if (hasFile) {
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: _Palette.bgLight,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: _Palette.emerald.withValues(alpha: 0.45)),
+        ),
+        child: Row(
+          children: [
+            const Icon(
+              Icons.insert_drive_file_outlined,
+              color: _Palette.emerald,
+              size: 20,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    _evidenceFileName!,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w700,
+                      color: _Palette.navy,
+                    ),
+                  ),
+                  Text(
+                    _formatSize(_evidenceBytes!.length),
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: _Palette.navyA(0.65),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            TextButton.icon(
+              onPressed: disabled ? null : _pickEvidence,
+              icon: const Icon(Icons.upload_file_rounded, size: 18),
+              label: const Text(
+                'Cambiar',
+                style: TextStyle(fontWeight: FontWeight.w700),
+              ),
+              style: TextButton.styleFrom(foregroundColor: _Palette.navy),
+            ),
+            IconButton(
+              tooltip: 'Quitar archivo',
+              onPressed: _isSubmitting ? null : _clearEvidence,
+              icon: const Icon(
+                Icons.close_rounded,
+                color: _Palette.dangerText,
+                size: 20,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return SizedBox(
+      height: 50,
+      child: OutlinedButton.icon(
+        onPressed: disabled ? null : _pickEvidence,
+        style: OutlinedButton.styleFrom(
+          foregroundColor: _Palette.navy,
+          backgroundColor: _Palette.bgLight,
+          side: BorderSide(color: _Palette.navyA(0.18)),
+          padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+          ),
+        ),
+        icon: Icon(
+          _isPickingFile
+              ? Icons.hourglass_top_rounded
+              : Icons.upload_file_rounded,
+          size: 20,
+          color: _Palette.emerald,
+        ),
+        label: Text(
+          _isPickingFile
+              ? 'Abriendo selector de archivos...'
+              : 'Subir archivo de evidencia',
+          style: const TextStyle(fontWeight: FontWeight.w700),
+          overflow: TextOverflow.ellipsis,
+        ),
+      ),
+    );
+  }
+
   Widget _buildAppealForm() {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -297,21 +469,16 @@ class _SanctionModalState extends State<SanctionModal> {
           ),
         ),
         const SizedBox(height: 14),
-        OutlinedButton.icon(
-          onPressed: _isSubmitting ? null : _pickEvidence,
-          style: OutlinedButton.styleFrom(
-            foregroundColor: _Palette.navy,
-            padding: const EdgeInsets.symmetric(vertical: 13, horizontal: 14),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(14),
-            ),
-          ),
-          icon: const Icon(Icons.attach_file_rounded, size: 19),
-          label: Text(
-            _evidenceFileName ?? 'Adjuntar imagen de evidencia',
-            overflow: TextOverflow.ellipsis,
+        const Text(
+          'Evidencia (cualquier archivo, hasta 10 MiB)',
+          style: TextStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.w700,
+            color: _Palette.navy,
           ),
         ),
+        const SizedBox(height: 8),
+        _buildEvidenceUploader(),
         if (_errorText != null) ...[
           const SizedBox(height: 10),
           Text(

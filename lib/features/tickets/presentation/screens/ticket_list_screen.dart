@@ -1,9 +1,14 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
 
+import '../../../../core/api_config.dart';
+import '../../../../services/appointment_service.dart';
+import '../../../../services/auth_service.dart';
 import 'profile_screen.dart';
 import 'request_ticket_screen.dart';
-import '../../../../services/appointment_service.dart';
 import '../widgets/active_ticket_card.dart';
 import '../widgets/adjust_alert_dialog.dart';
 import '../widgets/recent_history_section.dart';
@@ -47,6 +52,8 @@ class _TicketListScreenState extends State<TicketListScreen> {
   String _sanctionUntil = '29/09/2026 10:30 AM';
   bool _isLoadingTokens = false;
 
+  final Map<String, String> _serviceNamesById = {};
+  final Map<String, String> _specialtyByDoctorId = {};
   final List<Map<String, dynamic>> _allTokens = [];
   final List<Map<String, dynamic>> _activeTickets = [];
 
@@ -55,6 +62,91 @@ class _TicketListScreenState extends State<TicketListScreen> {
     super.initState();
     _loadSanctionStatus();
     _loadMyTokens();
+  }
+
+  Uri _buildApiUri(String path, [Map<String, String>? query]) {
+    final base = ApiConfig.appointmentsTokensUrl;
+    final idx = base.indexOf('/appointments');
+    final apiRoot = idx >= 0 ? base.substring(0, idx) : base;
+    final cleanPath = path.startsWith('/') ? path : '/$path';
+    final uri = Uri.parse('$apiRoot$cleanPath');
+    return query == null || query.isEmpty
+        ? uri
+        : uri.replace(queryParameters: query);
+  }
+
+  Future<String?> _fetchServiceIdFromDoctorSchedule(String doctorId) async {
+    final token = AuthService.accessToken;
+    if (token == null || token.isEmpty || doctorId.trim().isEmpty) return null;
+
+    try {
+      final uri = _buildApiUri('/doctors/schedules/${doctorId.trim()}');
+      final response = await http
+          .get(
+            uri,
+            headers: {
+              'Accept': 'application/json',
+              'Authorization': 'Bearer $token',
+            },
+          )
+          .timeout(const Duration(seconds: 8));
+
+      if (response.statusCode < 200 ||
+          response.statusCode >= 300 ||
+          response.body.isEmpty) {
+        return null;
+      }
+
+      final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+      if (decoded is Map<String, dynamic>) {
+        final sid = decoded['service_id']?.toString().trim();
+        if (sid != null && sid.isNotEmpty && sid.toLowerCase() != 'null') {
+          return sid;
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  Future<void> _buildSpecialtyMaps(List<Map<String, dynamic>> rows) async {
+    final services = await AppointmentService.fetchServices();
+    _serviceNamesById
+      ..clear()
+      ..addEntries(services.map((s) => MapEntry(s.id, s.name)));
+debugPrint('SERVICES URL: ${ApiConfig.servicesUrl} | COUNT: ${services.length}');
+debugPrint('DOCTOR MAP: $_specialtyByDoctorId');
+    final doctorIdsNeeded = <String>{};
+    for (final raw in rows) {
+      final docId =
+          (raw['doctor_id'] ?? raw['doctorId'] ?? '').toString().trim();
+      if (docId.isNotEmpty && docId.toLowerCase() != 'null') {
+        doctorIdsNeeded.add(docId);
+      }
+    }
+
+    if (services.isNotEmpty) {
+      await Future.wait(
+        services.map((srv) async {
+          final docs = await AppointmentService.fetchServiceDoctors(srv.id);
+          for (final doc in docs) {
+            if (doc.id.isNotEmpty && srv.name.isNotEmpty) {
+              _specialtyByDoctorId[doc.id] = srv.name;
+            }
+          }
+        }),
+      );
+    }
+
+    for (final docId in doctorIdsNeeded) {
+      if (_specialtyByDoctorId.containsKey(docId)) continue;
+      final sid = await _fetchServiceIdFromDoctorSchedule(docId);
+      if (sid != null) {
+        final srvName = _serviceNamesById[sid];
+        if (srvName != null && srvName.isNotEmpty) {
+          _specialtyByDoctorId[docId] = srvName;
+        }
+      }
+    }
   }
 
   String _formatTurno(dynamic rawTurno) {
@@ -96,12 +188,43 @@ class _TicketListScreenState extends State<TicketListScreen> {
     return '$yyyy-$mm-$dd';
   }
 
+  String _resolveSpecialtyForRow(Map<String, dynamic> raw, String doctorName) {
+    final serviceId =
+        (raw['service_id'] ?? raw['serviceId'] ?? '').toString().trim();
+    final doctorId =
+        (raw['doctor_id'] ?? raw['doctorId'] ?? '').toString().trim();
+
+    final candidates = [
+      _serviceNamesById[serviceId],
+      _specialtyByDoctorId[doctorId],
+      raw['service_name'],
+      raw['serviceName'],
+      raw['specialty'],
+      raw['specialty_name'],
+      raw['especialidad'],
+    ];
+
+    for (final rawCandidate in candidates) {
+      final text = (rawCandidate ?? '').toString().trim();
+      if (text.isNotEmpty &&
+          text.toLowerCase() != 'null' &&
+          text.toLowerCase() != doctorName.toLowerCase()) {
+        return text;
+      }
+    }
+
+    return 'Consulta médica';
+  }
+
   Map<String, dynamic> _mapApiTokenToCard(Map<String, dynamic> raw) {
     final tokenNumber = raw['token_number'] ?? raw['ticket_number'] ?? 0;
-    final doctorName = (raw['doctor_name'] ?? 'Médico asignado').toString().trim();
-    final serviceName = (raw['service_name'] ?? raw['specialty'] ?? doctorName)
-        .toString()
-        .trim();
+    final serviceId =
+        (raw['service_id'] ?? raw['serviceId'] ?? '').toString().trim();
+    final doctorName =
+        (raw['doctor_name'] ?? raw['doctorName'] ?? 'Médico asignado')
+            .toString()
+            .trim();
+    final serviceName = _resolveSpecialtyForRow(raw, doctorName);
     final room = (raw['consultorio'] ?? raw['room'] ?? 'Consultorio asignado')
         .toString()
         .trim();
@@ -117,9 +240,11 @@ class _TicketListScreenState extends State<TicketListScreen> {
 
     return {
       'id': raw['id']?.toString() ?? '',
-      'serviceId': (raw['service_id'] ?? '').toString(),
+      'serviceId': serviceId,
+      'doctorId': (raw['doctor_id'] ?? '').toString(),
+      'scheduleId': (raw['schedule_id'] ?? '').toString(),
       'targetDate': _resolveTargetDate(raw),
-      'specialty': serviceName.isEmpty ? 'Consulta Médica' : serviceName,
+      'specialty': serviceName,
       'doctorName': doctorName.isEmpty ? 'Médico asignado' : doctorName,
       'ticketNumber': tokenNumber,
       'shift': _formatTurno(raw['turno']),
@@ -127,6 +252,8 @@ class _TicketListScreenState extends State<TicketListScreen> {
       'room': room.isEmpty ? 'Consultorio asignado' : room,
       'peopleAhead': ahead < 0 ? 0 : ahead,
       'alertTurnsBefore': threshold,
+      'reagendado': raw['reagendado'] == true,
+      'rescheduledAt': raw['rescheduled_at']?.toString(),
       'estado': (raw['estado'] ?? '').toString(),
     };
   }
@@ -150,15 +277,33 @@ class _TicketListScreenState extends State<TicketListScreen> {
     try {
       final rows = await AppointmentService.fetchMyTokens();
       if (!mounted) return;
-      final mapped = rows
+
+      await _buildSpecialtyMaps(rows);
+      if (!mounted) return;
+
+      final enrichedRows = rows.map((raw) {
+        final doctorName =
+            (raw['doctor_name'] ?? raw['doctorName'] ?? 'Médico asignado')
+                .toString()
+                .trim();
+        final resolvedSpecialty = _resolveSpecialtyForRow(raw, doctorName);
+        return <String, dynamic>{
+          ...raw,
+          'service_name': resolvedSpecialty,
+          'specialty': resolvedSpecialty,
+        };
+      }).toList();
+
+      final mapped = enrichedRows
           .where((r) => _isActiveEstado(r['estado']))
           .map(_mapApiTokenToCard)
           .where((m) => (m['id']?.toString() ?? '').isNotEmpty)
           .toList();
+
       setState(() {
         _allTokens
           ..clear()
-          ..addAll(rows);
+          ..addAll(enrichedRows);
         _activeTickets
           ..clear()
           ..addAll(mapped);
@@ -215,8 +360,7 @@ class _TicketListScreenState extends State<TicketListScreen> {
     final result = await AppointmentService.getMySanctionStatus();
     if (!mounted || !result.success || result.data == null) return;
     final data = result.data!;
-    final isSanctioned =
-        data['has_active_sanction'] == true ||
+    final isSanctioned = data['has_active_sanction'] == true ||
         data['is_sanctioned'] == true ||
         data['active'] == true;
     final sanctionId = data['sanction_id']?.toString();

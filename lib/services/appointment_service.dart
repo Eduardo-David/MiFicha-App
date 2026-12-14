@@ -24,19 +24,116 @@ class DoctorItem {
   });
 }
 
+class DoctorAvailabilityBlock {
+  final String scheduleId;
+  final String turno;
+  final String startTime;
+  final String endTime;
+  final bool isBlocked;
+  final int maxTokens;
+  final int baseMaxTokens;
+  final int extraCapacity;
+  final int activeTokens;
+  final int freeTokens;
+
+  const DoctorAvailabilityBlock({
+    required this.scheduleId,
+    required this.turno,
+    required this.startTime,
+    required this.endTime,
+    required this.isBlocked,
+    required this.maxTokens,
+    required this.baseMaxTokens,
+    required this.extraCapacity,
+    required this.activeTokens,
+    required this.freeTokens,
+  });
+
+  factory DoctorAvailabilityBlock.fromJson(Map<String, dynamic> json) {
+    return DoctorAvailabilityBlock(
+      scheduleId: json['schedule_id']?.toString() ?? '',
+      turno: json['turno']?.toString() ?? '',
+      startTime: json['start_time']?.toString() ?? '',
+      endTime: json['end_time']?.toString() ?? '',
+      isBlocked: json['is_blocked'] == true,
+      maxTokens: (json['max_tokens'] as num?)?.toInt() ?? 0,
+      baseMaxTokens: (json['base_max_tokens'] as num?)?.toInt() ?? 0,
+      extraCapacity: (json['extra_capacity'] as num?)?.toInt() ?? 0,
+      activeTokens: (json['active_tokens'] as num?)?.toInt() ?? 0,
+      freeTokens: (json['free_tokens'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class AvailableDoctorItem {
+  final String doctorId;
+  final String doctorName;
+  final String serviceId;
+  final String targetDate;
+  final String turno;
+  final bool available;
+  final int freeTokens;
+  final List<DoctorAvailabilityBlock> blocks;
+
+  const AvailableDoctorItem({
+    required this.doctorId,
+    required this.doctorName,
+    required this.serviceId,
+    required this.targetDate,
+    required this.turno,
+    required this.available,
+    required this.freeTokens,
+    required this.blocks,
+  });
+
+  factory AvailableDoctorItem.fromJson(Map<String, dynamic> json) {
+    final rawBlocks = (json['blocks'] as List<dynamic>? ?? const []);
+    return AvailableDoctorItem(
+      doctorId: json['doctor_id']?.toString() ?? '',
+      doctorName: (json['doctor_name']?.toString().trim().isNotEmpty ?? false)
+          ? json['doctor_name'].toString().trim()
+          : 'Médico',
+      serviceId: json['service_id']?.toString() ?? '',
+      targetDate: json['target_date']?.toString() ?? '',
+      turno: json['turno']?.toString() ?? '',
+      available: json['available'] == true,
+      freeTokens: (json['free_tokens'] as num?)?.toInt() ?? 0,
+      blocks: rawBlocks
+          .whereType<Map<String, dynamic>>()
+          .map(DoctorAvailabilityBlock.fromJson)
+          .toList(),
+    );
+  }
+}
+
 class ReserveTokenResult {
   final bool success;
   final String message;
   final Map<String, dynamic>? data;
+  final int? statusCode;
 
   const ReserveTokenResult({
     required this.success,
     required this.message,
     this.data,
+    this.statusCode,
   });
+
+  bool get shouldRefreshAvailability => statusCode == 400 || statusCode == 409;
 }
 
 class AppointmentService {
+  static Uri _apiV1SubUri(String path, [Map<String, String>? query]) {
+    final base = ApiConfig.appointmentsTokensUrl;
+    final idx = base.indexOf('/appointments');
+    final apiRoot = idx >= 0 ? base.substring(0, idx) : base;
+    final cleanPath = path.startsWith('/') ? path : '/$path';
+    final uri = Uri.parse('$apiRoot$cleanPath');
+    return query == null || query.isEmpty
+        ? uri
+        : uri.replace(queryParameters: query);
+  }
+
   static Uri _appointmentsSubUri(String subPath) {
     final base = ApiConfig.appointmentsTokensUrl;
     final idx = base.indexOf('/appointments');
@@ -191,7 +288,7 @@ class AppointmentService {
             final lastName = item['last_name']?.toString().trim() ?? '';
             final fullName = (item['full_name'] ??
                     item['name'] ??
-                    '$firstName$lastName')
+                    '$firstName $lastName')
                 .toString()
                 .trim();
             final room = (item['room'] ??
@@ -206,6 +303,60 @@ class AppointmentService {
             );
           })
           .where((d) => d.id.isNotEmpty)
+          .toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// Consulta disponibilidad por Especialidad + Turno + Fecha (YYYY-MM-DD).
+  static Future<List<AvailableDoctorItem>> fetchAvailableDoctorsByService({
+    required String serviceId,
+    required String turno,
+    required String targetDate,
+  }) async {
+    final token = AuthService.accessToken;
+    if (token == null ||
+        token.isEmpty ||
+        serviceId.trim().isEmpty ||
+        turno.trim().isEmpty ||
+        targetDate.trim().isEmpty) {
+      return const [];
+    }
+
+    try {
+      final uri = _apiV1SubUri(
+        '/doctors/schedules/availability/by-service',
+        {
+          'service_id': serviceId.trim(),
+          'turno': turno.trim().toUpperCase(),
+          'target_date': targetDate.trim(),
+        },
+      );
+
+      final response = await http
+          .get(
+            uri,
+            headers: {
+              'Accept': 'application/json',
+              'Authorization': 'Bearer $token',
+            },
+          )
+          .timeout(const Duration(seconds: 12));
+
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        return const [];
+      }
+
+      final dynamic decoded = response.body.isNotEmpty
+          ? jsonDecode(utf8.decode(response.bodyBytes))
+          : null;
+      final list = _extractList(decoded, ['doctors', 'items', 'data']);
+
+      return list
+          .whereType<Map<String, dynamic>>()
+          .map(AvailableDoctorItem.fromJson)
+          .where((d) => d.doctorId.isNotEmpty && d.available && d.freeTokens > 0)
           .toList();
     } catch (_) {
       return const [];
@@ -227,6 +378,8 @@ class AppointmentService {
     required String serviceId,
     required String doctorId,
     required String targetDate,
+    String? turno,
+    String? scheduleId,
   }) async {
     final token = AuthService.accessToken;
     if (token == null || token.isEmpty) {
@@ -237,6 +390,16 @@ class AppointmentService {
     }
 
     try {
+      final payload = <String, dynamic>{
+        'service_id': serviceId,
+        'doctor_id': doctorId,
+        'target_date': targetDate,
+        if (turno != null && turno.trim().isNotEmpty)
+          'turno': turno.trim().toUpperCase(),
+        if (scheduleId != null && scheduleId.trim().isNotEmpty)
+          'schedule_id': scheduleId.trim(),
+      };
+
       final response = await http
           .post(
             Uri.parse(ApiConfig.appointmentsTokensUrl),
@@ -245,11 +408,7 @@ class AppointmentService {
               'Accept': 'application/json',
               'Authorization': 'Bearer $token',
             },
-            body: jsonEncode({
-              'service_id': serviceId,
-              'doctor_id': doctorId,
-              'target_date': targetDate,
-            }),
+            body: jsonEncode(payload),
           )
           .timeout(const Duration(seconds: 12));
 
@@ -262,21 +421,35 @@ class AppointmentService {
           success: true,
           message: 'Ficha médica reservada con éxito.',
           data: decoded is Map<String, dynamic> ? decoded : null,
+          statusCode: response.statusCode,
         );
       }
 
       if (response.statusCode == 409) {
         return ReserveTokenResult(
           success: false,
+          statusCode: 409,
           message: _extractErrorMessage(
             decoded,
-            'Ya tienes una ficha activa para esta especialidad hoy. Puedes cancelarla desde la pantalla principal.',
+            'El horario seleccionado ya no está disponible o ya tienes una ficha activa.',
+          ),
+        );
+      }
+
+      if (response.statusCode == 400) {
+        return ReserveTokenResult(
+          success: false,
+          statusCode: 400,
+          message: _extractErrorMessage(
+            decoded,
+            'Se agotaron los cupos disponibles para este horario.',
           ),
         );
       }
 
       return ReserveTokenResult(
         success: false,
+        statusCode: response.statusCode,
         message: _extractErrorMessage(
           decoded,
           'No se pudo reservar la ficha (${response.statusCode}).',
@@ -320,11 +493,13 @@ class AppointmentService {
           success: true,
           message: 'Ficha cancelada correctamente.',
           data: decoded is Map<String, dynamic> ? decoded : null,
+          statusCode: response.statusCode,
         );
       }
 
       return ReserveTokenResult(
         success: false,
+        statusCode: response.statusCode,
         message: _extractErrorMessage(
           decoded,
           'No se pudo cancelar la ficha (${response.statusCode}).',
@@ -373,11 +548,13 @@ class AppointmentService {
           success: true,
           message: 'Alerta configurada.',
           data: decoded is Map<String, dynamic> ? decoded : null,
+          statusCode: response.statusCode,
         );
       }
 
       return ReserveTokenResult(
         success: false,
+        statusCode: response.statusCode,
         message: _extractErrorMessage(
           decoded,
           'No se pudo configurar la alerta (${response.statusCode}).',
@@ -421,11 +598,13 @@ class AppointmentService {
           success: true,
           message: 'Estado obtenido.',
           data: decoded is Map<String, dynamic> ? decoded : null,
+          statusCode: response.statusCode,
         );
       }
 
       return ReserveTokenResult(
         success: false,
+        statusCode: response.statusCode,
         message: _extractErrorMessage(
           decoded,
           'No se pudo obtener el estado de sanción (${response.statusCode}).',
@@ -493,11 +672,13 @@ class AppointmentService {
               ? decoded['message'].toString()
               : 'Impugnación enviada correctamente.',
           data: decoded is Map<String, dynamic> ? decoded : null,
+          statusCode: response.statusCode,
         );
       }
 
       return ReserveTokenResult(
         success: false,
+        statusCode: response.statusCode,
         message: _extractErrorMessage(
           decoded,
           'No se pudo enviar la impugnación (${response.statusCode}).',

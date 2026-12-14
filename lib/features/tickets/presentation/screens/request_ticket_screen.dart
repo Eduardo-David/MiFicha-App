@@ -26,7 +26,7 @@ const double _kSheetRadius = 24;
 const double _kRadius = 14;
 
 enum _Shift {
-  morning('MANANA', 'Turno Mañana', Icons.wb_twilight_rounded),
+  morning('MAÑANA', 'Turno Mañana', Icons.wb_twilight_rounded),
   afternoon('TARDE', 'Turno Tarde', Icons.wb_sunny_rounded);
 
   const _Shift(this.apiValue, this.label, this.icon);
@@ -39,32 +39,40 @@ class _SpecialtyOption {
   const _SpecialtyOption({
     required this.id,
     required this.name,
-    this.embeddedDoctors = const [],
   });
 
   final String id;
   final String name;
-  final List<_DoctorOption> embeddedDoctors;
 }
 
 class _DoctorOption {
   const _DoctorOption({
     required this.id,
     required this.name,
+    required this.scheduleId,
+    required this.turno,
+    required this.targetDate,
     this.specialtyId,
     this.specialtyName,
     this.room,
-    this.estimatedTime,
+    this.timeRange,
+    this.freeTokens = 0,
     this.waitingTickets = 0,
   });
 
   final String id;
   final String name;
+  final String scheduleId;
+  final String turno;
+  final String targetDate;
   final String? specialtyId;
   final String? specialtyName;
   final String? room;
-  final String? estimatedTime;
+  final String? timeRange;
+  final int freeTokens;
   final int waitingTickets;
+
+  String get selectionKey => '$id::$scheduleId';
 }
 
 class RequestTicketModal extends StatefulWidget {
@@ -100,19 +108,48 @@ class RequestTicketModal extends StatefulWidget {
 
 class _RequestTicketModalState extends State<RequestTicketModal> {
   static String get _servicesUrl => '${ApiConfig.baseUrl}/services';
+  static String get _availabilityByServiceUrl =>
+      '${ApiConfig.baseUrl}/doctors/schedules/availability/by-service';
   static String get _reserveTokenUrl =>
       '${ApiConfig.baseUrl}/appointments/tokens';
 
+  static const List<String> _monthNames = [
+    'ene',
+    'feb',
+    'mar',
+    'abr',
+    'may',
+    'jun',
+    'jul',
+    'ago',
+    'sep',
+    'oct',
+    'nov',
+    'dic',
+  ];
+
+  static const List<String> _weekdayShort = [
+    'Lun',
+    'Mar',
+    'Mié',
+    'Jue',
+    'Vie',
+    'Sáb',
+    'Dom',
+  ];
+
   List<_SpecialtyOption> _specialties = const [];
-  final Map<String, List<_DoctorOption>> _doctorsBySpecialtyId = {};
+  List<_DoctorOption> _availableDoctors = const [];
 
   _SpecialtyOption? _selectedSpecialty;
   _Shift _shift = _Shift.morning;
+  late DateTime _selectedDate;
   _DoctorOption? _selectedDoctor;
 
   bool _isLoadingCatalog = true;
   bool _isLoadingDoctors = false;
   String? _catalogError;
+  String? _availabilityError;
   bool _isSubmitting = false;
 
   String? _warningMessage;
@@ -121,6 +158,8 @@ class _RequestTicketModalState extends State<RequestTicketModal> {
   @override
   void initState() {
     super.initState();
+    final now = DateTime.now();
+    _selectedDate = DateTime(now.year, now.month, now.day);
     _loadServicesFromDatabase();
   }
 
@@ -128,6 +167,32 @@ class _RequestTicketModalState extends State<RequestTicketModal> {
   void dispose() {
     _warningTimer?.cancel();
     super.dispose();
+  }
+
+  String _formatDateYyyyMmDd(DateTime d) {
+    final y = d.year.toString().padLeft(4, '0');
+    final m = d.month.toString().padLeft(2, '0');
+    final day = d.day.toString().padLeft(2, '0');
+    return '$y-$m-$day';
+  }
+
+  String _formatDateReadable(DateTime d) {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final tomorrow = today.add(const Duration(days: 1));
+    final wd = _weekdayShort[d.weekday - 1];
+    final base = '$wd ${d.day} ${_monthNames[d.month - 1]} ${d.year}';
+    if (d == today) return 'Hoy · $base';
+    if (d == tomorrow) return 'Mañana · $base';
+    return base;
+  }
+
+  String _shortTime(String? raw) {
+    if (raw == null || raw.trim().isEmpty) return '';
+    final clean = raw.trim().split('T').last.replaceAll('Z', '');
+    final parts = clean.split(':');
+    if (parts.length < 2) return clean;
+    return '${parts[0].padLeft(2, '0')}:${parts[1].padLeft(2, '0')}';
   }
 
   List<dynamic> _extractList(dynamic decoded) {
@@ -140,39 +205,83 @@ class _RequestTicketModalState extends State<RequestTicketModal> {
     return const [];
   }
 
-  List<_DoctorOption> _parseDoctorsList(
+  List<_DoctorOption> _parseAvailableDoctors(
     dynamic raw, {
     required String specialtyId,
     required String specialtyName,
+    required String fallbackDate,
+    required String fallbackTurno,
   }) {
-    return _extractList(raw)
-        .whereType<Map<String, dynamic>>()
-        .map((d) {
-          final id =
-              (d['id'] ?? d['doctor_id'] ?? d['user_id'] ?? '').toString();
-          final name =
-              (d['full_name'] ?? d['nombre'] ?? d['name'] ?? '').toString();
-          final waitingRaw = d['waiting_tickets'] ??
-              d['tokens_ahead'] ??
-              d['en_espera'] ??
-              d['queue_count'] ??
-              0;
-          final waiting = waitingRaw is int
-              ? waitingRaw
-              : int.tryParse(waitingRaw.toString()) ?? 0;
+    final options = <_DoctorOption>[];
 
-          return _DoctorOption(
-            id: id,
-            name: name,
-            specialtyId: specialtyId,
-            specialtyName: specialtyName,
-            room: (d['consultorio'] ?? d['room'])?.toString(),
-            estimatedTime: (d['estimated_time'] ?? d['horario'])?.toString(),
-            waitingTickets: waiting,
+    for (final doc in _extractList(raw).whereType<Map<String, dynamic>>()) {
+      final doctorId =
+          (doc['doctor_id'] ?? doc['id'] ?? doc['user_id'] ?? '').toString();
+      final doctorName = (doc['doctor_name'] ??
+              doc['full_name'] ??
+              doc['nombre'] ??
+              doc['name'] ??
+              '')
+          .toString()
+          .trim();
+      if (doctorId.isEmpty || doctorName.isEmpty) continue;
+
+      final available = doc['available'] != false;
+      final rawBlocks = doc['blocks'];
+
+      if (rawBlocks is List && rawBlocks.isNotEmpty) {
+        for (final b in rawBlocks.whereType<Map<String, dynamic>>()) {
+          final isBlocked = b['is_blocked'] == true;
+          final freeTokens = (b['free_tokens'] as num?)?.toInt() ?? 0;
+          final scheduleId = (b['schedule_id'] ?? b['id'] ?? '').toString();
+          if (isBlocked || freeTokens <= 0 || scheduleId.isEmpty) continue;
+
+          final start = _shortTime(b['start_time']?.toString());
+          final end = _shortTime(b['end_time']?.toString());
+          final range =
+              (start.isNotEmpty && end.isNotEmpty) ? '$start – $end' : null;
+          final activeTokens = (b['active_tokens'] as num?)?.toInt() ?? 0;
+
+          options.add(
+            _DoctorOption(
+              id: doctorId,
+              name: doctorName,
+              scheduleId: scheduleId,
+              turno: (b['turno'] ?? doc['turno'] ?? fallbackTurno).toString(),
+              targetDate:
+                  (doc['target_date'] ?? fallbackDate).toString(),
+              specialtyId: specialtyId,
+              specialtyName: specialtyName,
+              room: (doc['consultorio'] ?? doc['room'])?.toString(),
+              timeRange: range,
+              freeTokens: freeTokens,
+              waitingTickets: activeTokens,
+            ),
           );
-        })
-        .where((doc) => doc.id.isNotEmpty && doc.name.isNotEmpty)
-        .toList();
+        }
+      } else if (available) {
+        final freeTokens = (doc['free_tokens'] as num?)?.toInt() ?? 0;
+        final scheduleId = (doc['schedule_id'] ?? '').toString();
+        if (freeTokens > 0 && scheduleId.isNotEmpty) {
+          options.add(
+            _DoctorOption(
+              id: doctorId,
+              name: doctorName,
+              scheduleId: scheduleId,
+              turno: (doc['turno'] ?? fallbackTurno).toString(),
+              targetDate:
+                  (doc['target_date'] ?? fallbackDate).toString(),
+              specialtyId: specialtyId,
+              specialtyName: specialtyName,
+              room: (doc['consultorio'] ?? doc['room'])?.toString(),
+              freeTokens: freeTokens,
+            ),
+          );
+        }
+      }
+    }
+
+    return options;
   }
 
   Future<void> _loadServicesFromDatabase() async {
@@ -202,7 +311,6 @@ class _RequestTicketModalState extends State<RequestTicketModal> {
           : null;
 
       final parsedSpecialties = <_SpecialtyOption>[];
-      _doctorsBySpecialtyId.clear();
 
       for (final item
           in _extractList(decoded).whereType<Map<String, dynamic>>()) {
@@ -211,27 +319,7 @@ class _RequestTicketModalState extends State<RequestTicketModal> {
         final name = (item['nombre'] ?? item['name'] ?? '').toString();
         if (id.isEmpty || name.isEmpty) continue;
 
-        final embeddedRaw =
-            item['doctors'] ?? item['medicos'] ?? item['doctores'];
-        final embeddedDocs = embeddedRaw != null
-            ? _parseDoctorsList(
-                embeddedRaw,
-                specialtyId: id,
-                specialtyName: name,
-              )
-            : const <_DoctorOption>[];
-
-        if (embeddedDocs.isNotEmpty) {
-          _doctorsBySpecialtyId[id] = embeddedDocs;
-        }
-
-        parsedSpecialties.add(
-          _SpecialtyOption(
-            id: id,
-            name: name,
-            embeddedDoctors: embeddedDocs,
-          ),
-        );
+        parsedSpecialties.add(_SpecialtyOption(id: id, name: name));
       }
 
       if (!mounted) return;
@@ -247,15 +335,14 @@ class _RequestTicketModalState extends State<RequestTicketModal> {
       setState(() {
         _specialties = parsedSpecialties;
         _selectedSpecialty = initialSpec;
-        _selectedDoctor =
-            initialSpec != null ? _doctorsFor(initialSpec).firstOrNull : null;
+        _availableDoctors = const [];
+        _selectedDoctor = null;
         _isLoadingCatalog = false;
         _catalogError = null;
       });
 
-      if (initialSpec != null &&
-          (_doctorsBySpecialtyId[initialSpec.id]?.isEmpty ?? true)) {
-        await _loadDoctorsForSpecialty(initialSpec);
+      if (initialSpec != null) {
+        await _loadAvailableDoctors();
       }
     } catch (e) {
       if (!mounted) return;
@@ -266,43 +353,77 @@ class _RequestTicketModalState extends State<RequestTicketModal> {
     }
   }
 
-  Future<void> _loadDoctorsForSpecialty(_SpecialtyOption specialty) async {
-    if (_doctorsBySpecialtyId.containsKey(specialty.id)) {
-      if (!mounted) return;
+  Future<void> _loadAvailableDoctors() async {
+    final specialty = _selectedSpecialty;
+    if (specialty == null) {
       setState(() {
-        _selectedDoctor = _doctorsFor(specialty).firstOrNull;
+        _availableDoctors = const [];
+        _selectedDoctor = null;
+        _availabilityError = null;
       });
       return;
     }
 
-    setState(() => _isLoadingDoctors = true);
+    final targetDate = _formatDateYyyyMmDd(_selectedDate);
+    final turno = _shift.apiValue;
 
-    final uri = Uri.parse('$_servicesUrl/${specialty.id}/doctors');
-    List<_DoctorOption> found = const [];
+    setState(() {
+      _isLoadingDoctors = true;
+      _availabilityError = null;
+      _availableDoctors = const [];
+      _selectedDoctor = null;
+    });
 
     try {
+      final uri = Uri.parse(_availabilityByServiceUrl).replace(
+        queryParameters: {
+          'service_id': specialty.id,
+          'turno': turno,
+          'target_date': targetDate,
+        },
+      );
+
       final res = await http
           .get(uri, headers: AuthService.authHeaders())
-          .timeout(const Duration(seconds: 10));
+          .timeout(const Duration(seconds: 12));
 
-      if (res.statusCode >= 200 && res.statusCode < 300 && res.body.isNotEmpty) {
-        final decoded = jsonDecode(utf8.decode(res.bodyBytes));
-        found = _parseDoctorsList(
-          decoded,
-          specialtyId: specialty.id,
-          specialtyName: specialty.name,
-        );
+      if (!mounted) return;
+
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        setState(() {
+          _isLoadingDoctors = false;
+          _availabilityError = _extractApiError(
+            res,
+            'No se pudo consultar la disponibilidad.',
+          );
+        });
+        return;
       }
-    } catch (_) {
-      // Mantiene lista vacía si ocurre error de red.
-    }
 
-    if (!mounted) return;
-    setState(() {
-      _doctorsBySpecialtyId[specialty.id] = found;
-      _selectedDoctor = found.firstOrNull;
-      _isLoadingDoctors = false;
-    });
+      final decoded = res.body.isNotEmpty
+          ? jsonDecode(utf8.decode(res.bodyBytes))
+          : const [];
+      final found = _parseAvailableDoctors(
+        decoded,
+        specialtyId: specialty.id,
+        specialtyName: specialty.name,
+        fallbackDate: targetDate,
+        fallbackTurno: turno,
+      );
+
+      setState(() {
+        _availableDoctors = found;
+        _selectedDoctor = found.firstOrNull;
+        _isLoadingDoctors = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _isLoadingDoctors = false;
+        _availabilityError =
+            'Error de conexión al consultar médicos disponibles.';
+      });
+    }
   }
 
   bool _isTaken(String specialtyName) {
@@ -310,12 +431,6 @@ class _RequestTicketModalState extends State<RequestTicketModal> {
     return widget.activeTickets.any(
       (t) => (t['specialty']?.toString().trim().toLowerCase() ?? '') == name,
     );
-  }
-
-  List<_DoctorOption> _doctorsFor(_SpecialtyOption specialty) {
-    final cached = _doctorsBySpecialtyId[specialty.id];
-    if (cached != null) return cached;
-    return specialty.embeddedDoctors;
   }
 
   Future<void> _selectSpecialty(_SpecialtyOption specialty) async {
@@ -326,24 +441,43 @@ class _RequestTicketModalState extends State<RequestTicketModal> {
     }
     HapticFeedback.selectionClick();
     _dismissWarning();
-    final currentDoctors = _doctorsFor(specialty);
     setState(() {
       _selectedSpecialty = specialty;
-      _selectedDoctor = currentDoctors.firstOrNull;
     });
-    if (!_doctorsBySpecialtyId.containsKey(specialty.id)) {
-      await _loadDoctorsForSpecialty(specialty);
-    }
+    await _loadAvailableDoctors();
   }
 
-  void _selectShift(_Shift shift) {
+  Future<void> _selectShift(_Shift shift) async {
     if (shift == _shift) return;
     HapticFeedback.selectionClick();
     setState(() => _shift = shift);
+    await _loadAvailableDoctors();
+  }
+
+  Future<void> _pickDate() async {
+    HapticFeedback.selectionClick();
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final initial = _selectedDate.isBefore(today) ? today : _selectedDate;
+
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: today,
+      lastDate: today.add(const Duration(days: 60)),
+    );
+
+    if (picked != null && mounted) {
+      final clean = DateTime(picked.year, picked.month, picked.day);
+      if (clean != _selectedDate) {
+        setState(() => _selectedDate = clean);
+        await _loadAvailableDoctors();
+      }
+    }
   }
 
   void _selectDoctor(_DoctorOption doctor) {
-    if (_selectedDoctor?.id == doctor.id) return;
+    if (_selectedDoctor?.selectionKey == doctor.selectionKey) return;
     HapticFeedback.selectionClick();
     setState(() => _selectedDoctor = doctor);
   }
@@ -390,7 +524,12 @@ class _RequestTicketModalState extends State<RequestTicketModal> {
     if (_isSubmitting) return;
     final specialty = _selectedSpecialty;
     final doctor = _selectedDoctor;
-    if (specialty == null || doctor == null || doctor.id.isEmpty) return;
+    if (specialty == null ||
+        doctor == null ||
+        doctor.id.isEmpty ||
+        doctor.scheduleId.isEmpty) {
+      return;
+    }
     if (_isTaken(specialty.name)) {
       _showWarning(specialty.name);
       return;
@@ -399,14 +538,13 @@ class _RequestTicketModalState extends State<RequestTicketModal> {
     HapticFeedback.lightImpact();
     setState(() => _isSubmitting = true);
 
-    final now = DateTime.now();
-    final targetDate =
-        '${now.year.toString().padLeft(4, '0')}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
-
+    final targetDate = _formatDateYyyyMmDd(_selectedDate);
     final payload = <String, dynamic>{
       'service_id': specialty.id,
       'doctor_id': doctor.id,
       'target_date': targetDate,
+      'turno': doctor.turno,
+      'schedule_id': doctor.scheduleId,
     };
 
     Map<String, dynamic> responseData = const <String, dynamic>{};
@@ -436,6 +574,9 @@ class _RequestTicketModalState extends State<RequestTicketModal> {
             ),
           ),
         );
+        if (response.statusCode == 400 || response.statusCode == 409) {
+          await _loadAvailableDoctors();
+        }
         return;
       }
 
@@ -474,15 +615,18 @@ class _RequestTicketModalState extends State<RequestTicketModal> {
           DateTime.now().millisecondsSinceEpoch,
       'specialty': responseData['service_name'] ?? specialty.name,
       'doctorId': responseData['doctor_id'] ?? doctor.id,
+      'scheduleId': responseData['schedule_id'] ?? doctor.scheduleId,
+      'targetDate': responseData['target_date'] ?? targetDate,
       'ticketNumber':
           responseData['token_number'] ?? (doctor.waitingTickets + 1),
-      'shift': _shift.apiValue,
+      'shift': responseData['turno'] ?? doctor.turno,
       'time': responseData['estimated_time'] ??
-          doctor.estimatedTime ??
+          doctor.timeRange ??
           _shift.label,
       'room': responseData['room'] ?? doctor.room ?? 'Por asignar',
       'doctor': doctorLabel,
       'peopleAhead': responseData['tokens_ahead'] ?? doctor.waitingTickets,
+      'reagendado': responseData['reagendado'] == true,
       if (responseData['status'] != null) 'status': responseData['status'],
       'alertTurnsBefore': 3,
     });
@@ -492,7 +636,7 @@ class _RequestTicketModalState extends State<RequestTicketModal> {
     messenger.showSnackBar(
       SnackBar(
         content: Text(
-          'Ficha para ${specialty.name} con $doctorLabel confirmada.',
+          'Ficha para ${specialty.name} ($targetDate) con $doctorLabel confirmada.',
         ),
         backgroundColor: _Palette.emerald,
         behavior: SnackBarBehavior.floating,
@@ -673,8 +817,7 @@ class _RequestTicketModalState extends State<RequestTicketModal> {
   Widget build(BuildContext context) {
     final maxHeight = MediaQuery.sizeOf(context).height * 0.88;
     final specialty = _selectedSpecialty;
-    final doctors =
-        specialty != null ? _doctorsFor(specialty) : const <_DoctorOption>[];
+    final doctors = _availableDoctors;
     final canConfirm = !_isLoadingCatalog &&
         !_isLoadingDoctors &&
         specialty != null &&
@@ -755,17 +898,21 @@ class _RequestTicketModalState extends State<RequestTicketModal> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              const _SectionLabel('Especialidad'),
+                              const _SectionLabel('1. Especialidad'),
                               const SizedBox(height: 10),
                               _buildSpecialtySelector(),
                               _buildWarning(),
                               const SizedBox(height: 20),
-                              const _SectionLabel('Jornada del día'),
+                              const _SectionLabel('2. Turno'),
                               const SizedBox(height: 10),
                               _buildShiftRow(),
                               const SizedBox(height: 20),
+                              const _SectionLabel('3. Fecha de atención'),
+                              const SizedBox(height: 10),
+                              _buildDateSelector(),
+                              const SizedBox(height: 20),
                               _SectionLabel(
-                                'Médico de la especialidad (${doctors.length})',
+                                '4. Doctores disponibles (${doctors.length})',
                               ),
                               const SizedBox(height: 10),
                               _buildDoctorsList(doctors),
@@ -836,7 +983,7 @@ class _RequestTicketModalState extends State<RequestTicketModal> {
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  'Elige especialidad, turno y médico registrado',
+                  'Elige especialidad, turno, fecha y doctor disponible',
                   style: TextStyle(
                     fontSize: 13,
                     color: _Palette.navyA(0.60),
@@ -942,6 +1089,77 @@ class _RequestTicketModalState extends State<RequestTicketModal> {
     );
   }
 
+  Widget _buildDateSelector() {
+    return Material(
+      color: _Palette.bgLight,
+      borderRadius: BorderRadius.circular(_kRadius),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(_kRadius),
+        onTap: _pickDate,
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 54),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(_kRadius),
+            border: Border.all(
+              color: _Palette.emerald.withValues(alpha: 0.45),
+              width: 1.3,
+            ),
+          ),
+          child: Row(
+            children: [
+              const Icon(
+                Icons.calendar_today_rounded,
+                size: 19,
+                color: _Palette.emerald,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      _formatDateReadable(_selectedDate),
+                      style: const TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w600,
+                        color: _Palette.navy,
+                      ),
+                    ),
+                    const SizedBox(height: 1),
+                    Text(
+                      _formatDateYyyyMmDd(_selectedDate),
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: _Palette.navyA(0.55),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                decoration: BoxDecoration(
+                  color: _Palette.surface,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: _Palette.navyA(0.08)),
+                ),
+                child: const Text(
+                  'Cambiar',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: _Palette.navy,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildDoctorsList(List<_DoctorOption> doctors) {
     if (_isLoadingDoctors) {
       return Container(
@@ -964,6 +1182,35 @@ class _RequestTicketModalState extends State<RequestTicketModal> {
       );
     }
 
+    if (_availabilityError != null) {
+      return Container(
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: _Palette.warningBg,
+          borderRadius: BorderRadius.circular(_kRadius),
+          border: Border.all(color: _Palette.warningBorder),
+        ),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                _availabilityError!,
+                style: const TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: _Palette.warning,
+                ),
+              ),
+            ),
+            TextButton(
+              onPressed: _loadAvailableDoctors,
+              child: const Text('Reintentar'),
+            ),
+          ],
+        ),
+      );
+    }
+
     if (doctors.isEmpty) {
       return Container(
         padding: const EdgeInsets.all(16),
@@ -973,7 +1220,7 @@ class _RequestTicketModalState extends State<RequestTicketModal> {
           border: Border.all(color: _Palette.navyA(0.08)),
         ),
         child: Text(
-          'No hay médicos listados para esta especialidad.',
+          'No hay doctores disponibles para ${_shift.label.toLowerCase()} en la fecha ${_formatDateYyyyMmDd(_selectedDate)}.',
           style: TextStyle(
             fontSize: 13.5,
             color: _Palette.navyA(0.65),
@@ -988,7 +1235,7 @@ class _RequestTicketModalState extends State<RequestTicketModal> {
           if (i > 0) const SizedBox(height: 10),
           _DoctorOptionCard(
             doctor: doctors[i],
-            selected: _selectedDoctor?.id == doctors[i].id,
+            selected: _selectedDoctor?.selectionKey == doctors[i].selectionKey,
             onTap: () => _selectDoctor(doctors[i]),
           ),
         ],
@@ -1068,9 +1315,9 @@ class _DoctorOptionCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final subtitleParts = <String>[
+      if (doctor.timeRange != null && doctor.timeRange!.isNotEmpty)
+        doctor.timeRange!,
       if (doctor.room != null && doctor.room!.isNotEmpty) doctor.room!,
-      if (doctor.estimatedTime != null && doctor.estimatedTime!.isNotEmpty)
-        doctor.estimatedTime!,
     ];
 
     return Material(
@@ -1150,7 +1397,7 @@ class _DoctorOptionCard extends StatelessWidget {
                 child: Column(
                   children: [
                     Text(
-                      '${doctor.waitingTickets}',
+                      '${doctor.freeTokens}',
                       style: TextStyle(
                         fontSize: 15,
                         fontWeight: FontWeight.w800,
@@ -1159,7 +1406,7 @@ class _DoctorOptionCard extends StatelessWidget {
                       ),
                     ),
                     Text(
-                      'en espera',
+                      doctor.freeTokens == 1 ? 'cupo' : 'cupos',
                       style: TextStyle(
                         fontSize: 10.5,
                         fontWeight: FontWeight.w600,

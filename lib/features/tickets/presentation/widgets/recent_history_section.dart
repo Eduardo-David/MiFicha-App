@@ -38,16 +38,61 @@ class RecentHistorySection extends StatelessWidget {
     return DateTime.tryParse(rawDate)?.toLocal() ?? DateTime.now();
   }
 
+  static String? _firstValidText(List<dynamic> candidates) {
+    for (final candidate in candidates) {
+      final value = (candidate ?? '').toString().trim();
+      if (value.isNotEmpty && value.toLowerCase() != 'null') {
+        return value;
+      }
+    }
+    return null;
+  }
+
+  static String _resolveSpecialty(Map<String, dynamic> raw, String doctorName) {
+    String? resolved = _firstValidText([
+      raw['service_name'],
+      raw['serviceName'],
+      raw['specialty'],
+      raw['specialty_name'],
+      raw['specialtyName'],
+      raw['especialidad'],
+    ]);
+
+    if (resolved == null) {
+      for (final key in ['service', 'specialty_obj', 'especialidad_obj']) {
+        final nested = raw[key];
+        if (nested is Map<String, dynamic>) {
+          resolved = _firstValidText([
+            nested['name'],
+            nested['title'],
+            nested['service_name'],
+            nested['specialty_name'],
+          ]);
+          if (resolved != null) break;
+        }
+      }
+    }
+
+    if (resolved == null ||
+        resolved.toLowerCase() == doctorName.toLowerCase()) {
+      return 'Consulta médica';
+    }
+
+    return resolved;
+  }
+
   static TicketHistoryItem _toHistoryItem(Map<String, dynamic> raw) {
-    final doctorName =
-        (raw['doctor_name'] ?? 'Médico asignado').toString().trim();
-    final serviceName =
-        (raw['service_name'] ?? raw['specialty'] ?? doctorName).toString().trim();
+    final doctorName = _firstValidText([
+          raw['doctor_name'],
+          raw['doctorName'],
+        ]) ??
+        'Médico asignado';
+    final specialtyName = _resolveSpecialty(raw, doctorName);
 
     return TicketHistoryItem(
-      specialty: serviceName.isEmpty ? 'Consulta Médica' : serviceName,
+      specialty: specialtyName,
       date: _parseDate(raw),
-      doctor: doctorName.isEmpty ? 'Médico asignado' : doctorName,
+      doctor: doctorName,
       status: _formatStatus(raw['estado']),
     );
   }
