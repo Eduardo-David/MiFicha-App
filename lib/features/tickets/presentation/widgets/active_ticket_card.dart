@@ -54,6 +54,7 @@ class ActiveTicketCard extends StatelessWidget {
     final alertTurns = (ticket['alertTurnsBefore'] as int?) ?? 0;
     final alertOn = alertTurns > 0;
     final ahead = (ticket['peopleAhead'] as int?) ?? 0;
+    final isCalled = isTicketCalled(ticket['estado']);
     final isRescheduled = ticket['reagendado'] == true;
     final targetDate = (ticket['targetDate'] ?? '').toString().trim();
     final doctorName = (ticket['doctorName'] ?? '').toString().trim();
@@ -173,11 +174,12 @@ class ActiveTicketCard extends StatelessWidget {
                           ),
                       ],
                     ),
-                    _AlertChip(
-                      alertOn: alertOn,
-                      turns: alertTurns,
-                      onTap: onAdjustAlert,
-                    ),
+                    if (!isCalled)
+                      _AlertChip(
+                        alertOn: alertOn,
+                        turns: alertTurns,
+                        onTap: onAdjustAlert,
+                      ),
                   ],
                 ),
                 const SizedBox(height: 20),
@@ -289,9 +291,9 @@ class ActiveTicketCard extends StatelessWidget {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Text(
-                            'EN COLA',
-                            style: TextStyle(
+                          Text(
+                            isCalled ? 'FICHA LLAMADA' : 'EN COLA',
+                            style: const TextStyle(
                               fontSize: 12,
                               fontWeight: FontWeight.w700,
                               letterSpacing: 1.1,
@@ -300,7 +302,9 @@ class ActiveTicketCard extends StatelessWidget {
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            _waitingLabel(ahead),
+                            isCalled
+                                ? 'Acércate al consultorio'
+                                : _waitingLabel(ahead),
                             style: const TextStyle(
                               fontSize: 16,
                               fontWeight: FontWeight.w700,
@@ -310,30 +314,32 @@ class ActiveTicketCard extends StatelessWidget {
                         ],
                       ),
                     ),
-                    TextButton(
-                      onPressed: onCancel,
-                      style: TextButton.styleFrom(
-                        foregroundColor: TicketPalette.dangerText,
-                        minimumSize: const Size(0, 44),
-                        padding: const EdgeInsets.symmetric(horizontal: 14),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
+                    if (!isCalled)
+                      TextButton(
+                        onPressed: onCancel,
+                        style: TextButton.styleFrom(
+                          foregroundColor: TicketPalette.dangerText,
+                          minimumSize: const Size(0, 44),
+                          padding: const EdgeInsets.symmetric(horizontal: 14),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                        child: const Text(
+                          'Cancelar',
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
                       ),
-                      child: const Text(
-                        'Cancelar',
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
                   ],
                 ),
-                Padding(
-                  padding: const EdgeInsets.only(top: 4, right: 8),
-                  child: _QueueTrack(ahead: ahead),
-                ),
+                if (!isCalled)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4, right: 8),
+                    child: _QueueTrack(ahead: ahead),
+                  ),
               ],
             ),
           ),

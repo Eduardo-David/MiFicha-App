@@ -143,9 +143,10 @@ class AppointmentService {
     return Uri.parse('$root$cleanSub');
   }
 
-  static Future<List<Map<String, dynamic>>> fetchMyTokens() async {
+  /// Returns null when the current tickets could not be retrieved.
+  static Future<List<Map<String, dynamic>>?> fetchMyTokens() async {
     final token = AuthService.accessToken;
-    if (token == null || token.isEmpty) return const [];
+    if (token == null || token.isEmpty) return null;
 
     try {
       final response = await http
@@ -159,7 +160,7 @@ class AppointmentService {
           .timeout(const Duration(seconds: 12));
 
       if (response.statusCode < 200 || response.statusCode >= 300) {
-        return const [];
+        return null;
       }
 
       final dynamic decoded = response.body.isNotEmpty
@@ -169,7 +170,7 @@ class AppointmentService {
 
       return list.whereType<Map<String, dynamic>>().toList();
     } catch (_) {
-      return const [];
+      return null;
     }
   }
 

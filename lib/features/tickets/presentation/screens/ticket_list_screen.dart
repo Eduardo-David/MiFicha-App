@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
@@ -47,10 +49,20 @@ class TicketListScreen extends StatefulWidget {
 }
 
 class _TicketListScreenState extends State<TicketListScreen> {
+  static const _callRefreshInterval = Duration(seconds: 8);
+  static const _callSound = MethodChannel('mificha/ticket_call');
+
   bool _hasActiveSanction = false;
   String? _activeSanctionId;
   String _sanctionUntil = '29/09/2026 10:30 AM';
   bool _isLoadingTokens = false;
+  bool _isShowingCall = false;
+  bool _isForeground = true;
+  late final AppLifecycleListener _lifecycle;
+  Timer? _callTimer;
+  Future<void>? _tokenRefresh;
+  int _ticketRevision = 0;
+  final Set<String> _announcedCalls = {};
 
   final Map<String, String> _serviceNamesById = {};
   final Map<String, String> _specialtyByDoctorId = {};
@@ -60,8 +72,92 @@ class _TicketListScreenState extends State<TicketListScreen> {
   @override
   void initState() {
     super.initState();
+    _lifecycle = AppLifecycleListener(onStateChange: _onAppStateChanged);
+    _onAppStateChanged(
+      WidgetsBinding.instance.lifecycleState ?? AppLifecycleState.resumed,
+    );
     _loadSanctionStatus();
-    _loadMyTokens();
+    unawaited(_loadMyTokens());
+  }
+
+  @override
+  void dispose() {
+    _callTimer?.cancel();
+    _lifecycle.dispose();
+    super.dispose();
+  }
+
+  void _onAppStateChanged(AppLifecycleState state) {
+    _isForeground = state == AppLifecycleState.resumed;
+    if (!_isForeground) {
+      _callTimer?.cancel();
+      _callTimer = null;
+      return;
+    }
+
+    _callTimer ??= Timer.periodic(_callRefreshInterval, (_) {
+      if (_activeTickets.isNotEmpty) unawaited(_loadMyTokens(silent: true));
+    });
+    if (_activeTickets.isNotEmpty) unawaited(_loadMyTokens(silent: true));
+  }
+
+  Future<void> _playCallSignal() async {
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      try {
+        await _callSound.invokeMethod<void>('play');
+      } on PlatformException {
+        // The visual alert is still available if the sound fails.
+      } on MissingPluginException {
+        // A native rebuild is needed to enable the Android sound.
+      }
+    }
+    await HapticFeedback.heavyImpact();
+  }
+
+  Future<void> _announceCalledTickets(
+    List<Map<String, dynamic>> rows,
+  ) async {
+    if (!_isForeground || _isShowingCall || !AuthService.isAuthenticated) {
+      return;
+    }
+    final calls = rows
+        .where((ticket) => isTicketCalled(ticket['estado']))
+        .map(_mapApiTokenToCard)
+        .where((ticket) {
+          final id = ticket['id'] as String;
+          return id.isNotEmpty && !_announcedCalls.contains(id);
+        })
+        .toList();
+    if (calls.isEmpty) return;
+
+    _announcedCalls.addAll(calls.map((ticket) => ticket['id'] as String));
+    _isShowingCall = true;
+    unawaited(_playCallSignal());
+    try {
+      await showDialog<void>(
+        context: context,
+        builder: (context) => AlertDialog(
+          icon: const Icon(Icons.notifications_active_rounded),
+          title: const Text('Es tu turno'),
+          content: Text(calls.map((ticket) {
+            final room = ticket['room'];
+            final location = room == 'Consultorio asignado'
+                ? 'Acércate al consultorio asignado.'
+                : 'Dirígete a $room.';
+            return 'El médico llamó tu ficha ${ticket['ticketNumber']}. '
+                '$location';
+          }).join('\n\n')),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('Entendido'),
+            ),
+          ],
+        ),
+      );
+    } finally {
+      _isShowingCall = false;
+    }
   }
 
   Uri _buildApiUri(String path, [Map<String, String>? query]) {
@@ -271,15 +367,40 @@ debugPrint('DOCTOR MAP: $_specialtyByDoctorId');
         s != 'VENCIDA';
   }
 
-  Future<void> _loadMyTokens() async {
-    if (_isLoadingTokens) return;
-    setState(() => _isLoadingTokens = true);
+  Future<void> _loadMyTokens({bool silent = false}) async {
+    if (!AuthService.isAuthenticated) return;
+    final pending = _tokenRefresh;
+    if (pending != null) {
+      if (silent) return;
+      await pending;
+      if (mounted) await _loadMyTokens();
+      return;
+    }
+    final refresh = _refreshMyTokens(silent: silent);
+    _tokenRefresh = refresh;
+    try {
+      await refresh;
+    } finally {
+      _tokenRefresh = null;
+    }
+  }
+
+  Future<void> _refreshMyTokens({required bool silent}) async {
+    final session = AuthService.accessToken;
+    final revision = _ticketRevision;
+    bool isCurrent() =>
+        mounted &&
+        session == AuthService.accessToken &&
+        revision == _ticketRevision;
+
+    if (!silent) setState(() => _isLoadingTokens = true);
     try {
       final rows = await AppointmentService.fetchMyTokens();
-      if (!mounted) return;
+      if (!isCurrent() || rows == null) return;
+      unawaited(_announceCalledTickets(rows));
 
-      await _buildSpecialtyMaps(rows);
-      if (!mounted) return;
+      if (!silent) await _buildSpecialtyMaps(rows);
+      if (!isCurrent()) return;
 
       final enrichedRows = rows.map((raw) {
         final doctorName =
@@ -300,6 +421,19 @@ debugPrint('DOCTOR MAP: $_specialtyByDoctorId');
           .where((m) => (m['id']?.toString() ?? '').isNotEmpty)
           .toList();
 
+      if (silent) {
+        final previous = {
+          for (final ticket in _activeTickets) ticket['id']: ticket,
+        };
+        for (final ticket in mapped) {
+          final prior = previous[ticket['id']];
+          if (prior == null || isTicketCalled(ticket['estado'])) continue;
+          ticket['peopleAhead'] = prior['peopleAhead'];
+          ticket['estimatedWaitMinutes'] = prior['estimatedWaitMinutes'];
+          ticket['alertTurnsBefore'] = prior['alertTurnsBefore'];
+        }
+      }
+
       setState(() {
         _allTokens
           ..clear()
@@ -308,16 +442,17 @@ debugPrint('DOCTOR MAP: $_specialtyByDoctorId');
           ..clear()
           ..addAll(mapped);
       });
-      await _refreshQueueForActiveTickets();
+      if (!silent) await _refreshQueueForActiveTickets();
     } finally {
-      if (mounted) setState(() => _isLoadingTokens = false);
+      if (!silent && mounted) setState(() => _isLoadingTokens = false);
     }
   }
 
   Future<void> _refreshQueueForActiveTickets() async {
     if (_activeTickets.isEmpty) return;
 
-    for (final ticket in _activeTickets) {
+    for (final ticket in _activeTickets.toList()) {
+      if (isTicketCalled(ticket['estado'])) continue;
       final serviceId = (ticket['serviceId'] ?? '').toString().trim();
       final targetDate = (ticket['targetDate'] ?? '').toString().trim();
       if (serviceId.isEmpty || targetDate.isEmpty) continue;
@@ -326,7 +461,9 @@ debugPrint('DOCTOR MAP: $_specialtyByDoctorId');
         serviceId: serviceId,
         targetDate: targetDate,
       );
-      if (!mounted || queue == null) continue;
+      if (!mounted || queue == null || !_activeTickets.contains(ticket)) {
+        continue;
+      }
 
       final currentServing = (queue['current_serving_number'] as int?) ??
           int.tryParse(queue['current_serving_number']?.toString() ?? '') ??
@@ -388,6 +525,7 @@ debugPrint('DOCTOR MAP: $_specialtyByDoctorId');
       context,
       activeTickets: _activeTickets,
       onTicketCreated: (ticket) {
+        _ticketRevision++;
         setState(() => _activeTickets.add(ticket));
         _loadMyTokens();
       },
@@ -503,6 +641,7 @@ debugPrint('DOCTOR MAP: $_specialtyByDoctorId');
       return;
     }
 
+    _ticketRevision++;
     setState(() => _activeTickets.removeWhere((t) => t['id'] == ticket['id']));
     await _loadMyTokens();
     if (!mounted) return;

@@ -2,6 +2,9 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+bool isTicketCalled(Object? status) =>
+    status?.toString().trim().toUpperCase() == 'ATENDIENDO';
+
 /// Entrada suave (fade + 14 px hacia arriba), con retardo opcional.
 /// Respeta "reducir movimiento".
 class TicketAppear extends StatelessWidget {
