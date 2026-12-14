@@ -235,10 +235,7 @@ class ActiveTicketCard extends StatelessWidget {
                   children: [
                     if (targetDate.isNotEmpty) ...[
                       Expanded(
-                        child: _InfoBlock(
-                          label: 'FECHA',
-                          value: targetDate,
-                        ),
+                        child: _InfoBlock(label: 'FECHA', value: targetDate),
                       ),
                       Container(
                         width: 1,
@@ -289,8 +286,10 @@ class ActiveTicketCard extends StatelessWidget {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Text(
-                            'EN COLA',
+                          Text(
+                            ticket['estado'] == 'ATENDIENDO'
+                                ? 'EN ATENCIÓN'
+                                : 'POSICIÓN EN COLA: ${ahead + 1}',
                             style: TextStyle(
                               fontSize: 12,
                               fontWeight: FontWeight.w700,
@@ -300,7 +299,9 @@ class ActiveTicketCard extends StatelessWidget {
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            _waitingLabel(ahead),
+                            ticket['estado'] == 'ATENDIENDO'
+                                ? 'Es tu turno'
+                                : _waitingLabel(ahead),
                             style: const TextStyle(
                               fontSize: 16,
                               fontWeight: FontWeight.w700,
@@ -454,9 +455,7 @@ class _TearLine extends StatelessWidget {
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 20),
               child: CustomPaint(
-                painter: TicketDashedPainter(
-                  color: TicketPalette.navyA(0.18),
-                ),
+                painter: TicketDashedPainter(color: TicketPalette.navyA(0.18)),
               ),
             ),
           ),

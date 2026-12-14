@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -28,8 +29,10 @@ Route<T> _slideFromRightRoute<T>(Widget page) {
         reverseCurve: Curves.easeInCubic,
       );
       return SlideTransition(
-        position: Tween<Offset>(begin: const Offset(1, 0), end: Offset.zero)
-            .animate(curved),
+        position: Tween<Offset>(
+          begin: const Offset(1, 0),
+          end: Offset.zero,
+        ).animate(curved),
         child: FadeTransition(
           opacity: Tween<double>(begin: 0.4, end: 1).animate(curved),
           child: child,
@@ -51,6 +54,9 @@ class _TicketListScreenState extends State<TicketListScreen> {
   String? _activeSanctionId;
   String _sanctionUntil = '29/09/2026 10:30 AM';
   bool _isLoadingTokens = false;
+  Timer? _queueRefresh;
+  final Set<String> _shownCalls = {};
+  bool _showingCall = false;
 
   final Map<String, String> _serviceNamesById = {};
   final Map<String, String> _specialtyByDoctorId = {};
@@ -62,6 +68,50 @@ class _TicketListScreenState extends State<TicketListScreen> {
     super.initState();
     _loadSanctionStatus();
     _loadMyTokens();
+    _queueRefresh = Timer.periodic(const Duration(seconds: 5), (_) {
+      if (mounted && (ModalRoute.of(context)?.isCurrent ?? false)) {
+        unawaited(_loadMyTokens());
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _queueRefresh?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _showCalledTicket() async {
+    if (!mounted ||
+        _showingCall ||
+        !(ModalRoute.of(context)?.isCurrent ?? false)) {
+      return;
+    }
+    for (final ticket in _activeTickets) {
+      final id = ticket['id'].toString();
+      if (ticket['estado'] != 'ATENDIENDO' || !_shownCalls.add(id)) continue;
+      _showingCall = true;
+      try {
+        await showDialog<void>(
+          context: context,
+          builder: (dialogContext) => AlertDialog(
+            title: const Text('Es tu turno'),
+            content: Text(
+              "El médico llamó tu ficha ${ticket['ticketNumber']}. Dirígete a ${ticket['room']}.",
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext),
+                child: const Text('Entendido'),
+              ),
+            ],
+          ),
+        );
+      } finally {
+        _showingCall = false;
+      }
+      return;
+    }
   }
 
   Uri _buildApiUri(String path, [Map<String, String>? query]) {
@@ -113,12 +163,15 @@ class _TicketListScreenState extends State<TicketListScreen> {
     _serviceNamesById
       ..clear()
       ..addEntries(services.map((s) => MapEntry(s.id, s.name)));
-debugPrint('SERVICES URL: ${ApiConfig.servicesUrl} | COUNT: ${services.length}');
-debugPrint('DOCTOR MAP: $_specialtyByDoctorId');
+    debugPrint(
+      'SERVICES URL: ${ApiConfig.servicesUrl} | COUNT: ${services.length}',
+    );
+    debugPrint('DOCTOR MAP: $_specialtyByDoctorId');
     final doctorIdsNeeded = <String>{};
     for (final raw in rows) {
-      final docId =
-          (raw['doctor_id'] ?? raw['doctorId'] ?? '').toString().trim();
+      final docId = (raw['doctor_id'] ?? raw['doctorId'] ?? '')
+          .toString()
+          .trim();
       if (docId.isNotEmpty && docId.toLowerCase() != 'null') {
         doctorIdsNeeded.add(docId);
       }
@@ -189,10 +242,12 @@ debugPrint('DOCTOR MAP: $_specialtyByDoctorId');
   }
 
   String _resolveSpecialtyForRow(Map<String, dynamic> raw, String doctorName) {
-    final serviceId =
-        (raw['service_id'] ?? raw['serviceId'] ?? '').toString().trim();
-    final doctorId =
-        (raw['doctor_id'] ?? raw['doctorId'] ?? '').toString().trim();
+    final serviceId = (raw['service_id'] ?? raw['serviceId'] ?? '')
+        .toString()
+        .trim();
+    final doctorId = (raw['doctor_id'] ?? raw['doctorId'] ?? '')
+        .toString()
+        .trim();
 
     final candidates = [
       _serviceNamesById[serviceId],
@@ -218,8 +273,9 @@ debugPrint('DOCTOR MAP: $_specialtyByDoctorId');
 
   Map<String, dynamic> _mapApiTokenToCard(Map<String, dynamic> raw) {
     final tokenNumber = raw['token_number'] ?? raw['ticket_number'] ?? 0;
-    final serviceId =
-        (raw['service_id'] ?? raw['serviceId'] ?? '').toString().trim();
+    final serviceId = (raw['service_id'] ?? raw['serviceId'] ?? '')
+        .toString()
+        .trim();
     final doctorName =
         (raw['doctor_name'] ?? raw['doctorName'] ?? 'Médico asignado')
             .toString()
@@ -228,15 +284,15 @@ debugPrint('DOCTOR MAP: $_specialtyByDoctorId');
     final room = (raw['consultorio'] ?? raw['room'] ?? 'Consultorio asignado')
         .toString()
         .trim();
-    final threshold = (raw['threshold_tokens'] as int?) ??
+    final threshold =
+        (raw['threshold_tokens'] as int?) ??
         (raw['umbral_alerta'] as int?) ??
         int.tryParse(
           (raw['threshold_tokens'] ?? raw['umbral_alerta'])?.toString() ?? '',
         ) ??
         0;
-    final ahead = (raw['people_ahead'] as int?) ??
-        (raw['current_position'] as int?) ??
-        0;
+    final ahead =
+        (raw['people_ahead'] as int?) ?? (raw['current_position'] as int?) ?? 0;
 
     return {
       'id': raw['id']?.toString() ?? '',
@@ -308,51 +364,9 @@ debugPrint('DOCTOR MAP: $_specialtyByDoctorId');
           ..clear()
           ..addAll(mapped);
       });
-      await _refreshQueueForActiveTickets();
+      unawaited(_showCalledTicket());
     } finally {
       if (mounted) setState(() => _isLoadingTokens = false);
-    }
-  }
-
-  Future<void> _refreshQueueForActiveTickets() async {
-    if (_activeTickets.isEmpty) return;
-
-    for (final ticket in _activeTickets) {
-      final serviceId = (ticket['serviceId'] ?? '').toString().trim();
-      final targetDate = (ticket['targetDate'] ?? '').toString().trim();
-      if (serviceId.isEmpty || targetDate.isEmpty) continue;
-
-      final queue = await AppointmentService.fetchQueueStatus(
-        serviceId: serviceId,
-        targetDate: targetDate,
-      );
-      if (!mounted || queue == null) continue;
-
-      final currentServing = (queue['current_serving_number'] as int?) ??
-          int.tryParse(queue['current_serving_number']?.toString() ?? '') ??
-          0;
-      final tokensInLine = (queue['tokens_in_line'] as int?) ??
-          int.tryParse(queue['tokens_in_line']?.toString() ?? '') ??
-          0;
-      final myNumber = (ticket['ticketNumber'] as int?) ??
-          int.tryParse(ticket['ticketNumber']?.toString() ?? '') ??
-          0;
-
-      int ahead;
-      if (currentServing > 0 && myNumber > currentServing) {
-        ahead = myNumber - currentServing - 1;
-      } else if (myNumber > 1) {
-        ahead = myNumber - 1;
-      } else {
-        ahead = tokensInLine > 0 ? tokensInLine - 1 : 0;
-      }
-
-      setState(() {
-        ticket['peopleAhead'] = ahead < 0 ? 0 : ahead;
-        if (queue['estimated_wait_minutes'] != null) {
-          ticket['estimatedWaitMinutes'] = queue['estimated_wait_minutes'];
-        }
-      });
     }
   }
 
@@ -360,7 +374,8 @@ debugPrint('DOCTOR MAP: $_specialtyByDoctorId');
     final result = await AppointmentService.getMySanctionStatus();
     if (!mounted || !result.success || result.data == null) return;
     final data = result.data!;
-    final isSanctioned = data['has_active_sanction'] == true ||
+    final isSanctioned =
+        data['has_active_sanction'] == true ||
         data['is_sanctioned'] == true ||
         data['active'] == true;
     final sanctionId = data['sanction_id']?.toString();
@@ -369,8 +384,9 @@ debugPrint('DOCTOR MAP: $_specialtyByDoctorId');
             .toString();
     setState(() {
       _hasActiveSanction = isSanctioned;
-      _activeSanctionId =
-          (sanctionId != null && sanctionId.isNotEmpty) ? sanctionId : null;
+      _activeSanctionId = (sanctionId != null && sanctionId.isNotEmpty)
+          ? sanctionId
+          : null;
       if (until.isNotEmpty) _sanctionUntil = until;
     });
   }
@@ -477,7 +493,9 @@ debugPrint('DOCTOR MAP: $_specialtyByDoctorId');
                 : 'Alerta actualizada: te avisaremos $turns turnos antes.',
           ),
           behavior: SnackBarBehavior.floating,
-          backgroundColor: disabled ? TicketPalette.slate : TicketPalette.emerald,
+          backgroundColor: disabled
+              ? TicketPalette.slate
+              : TicketPalette.emerald,
         ),
       );
   }
@@ -546,10 +564,8 @@ debugPrint('DOCTOR MAP: $_specialtyByDoctorId');
             ),
             Expanded(
               child: RefreshIndicator(
-                onRefresh: () => Future.wait([
-                  _loadMyTokens(),
-                  _loadSanctionStatus(),
-                ]),
+                onRefresh: () =>
+                    Future.wait([_loadMyTokens(), _loadSanctionStatus()]),
                 child: SingleChildScrollView(
                   physics: const AlwaysScrollableScrollPhysics(),
                   padding: EdgeInsets.fromLTRB(20, 8, 20, 96 + bottomInset),
@@ -577,7 +593,9 @@ debugPrint('DOCTOR MAP: $_specialtyByDoctorId');
                                   for (final ticket in _activeTickets)
                                     Padding(
                                       key: ValueKey(ticket['id']),
-                                      padding: const EdgeInsets.only(bottom: 20),
+                                      padding: const EdgeInsets.only(
+                                        bottom: 20,
+                                      ),
                                       child: TicketAppear(
                                         child: ActiveTicketCard(
                                           ticket: ticket,
@@ -594,7 +612,9 @@ debugPrint('DOCTOR MAP: $_specialtyByDoctorId');
                       RecentHistorySection(
                         rawTokens: _allTokens,
                         isActiveEstado: _isActiveEstado,
-                        sectionHeader: const _SectionLabel('Historial reciente'),
+                        sectionHeader: const _SectionLabel(
+                          'Historial reciente',
+                        ),
                       ),
                     ],
                   ),
@@ -738,8 +758,10 @@ class _HomeHeader extends StatelessWidget {
                     decoration: BoxDecoration(
                       color: TicketPalette.danger,
                       shape: BoxShape.circle,
-                      border:
-                          Border.all(color: TicketPalette.bgLight, width: 1.5),
+                      border: Border.all(
+                        color: TicketPalette.bgLight,
+                        width: 1.5,
+                      ),
                     ),
                   ),
                 ),
